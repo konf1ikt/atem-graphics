@@ -1,0 +1,153 @@
+name: Build and release
+
+# Every push to main/test builds the Windows installer and the Linux package
+# and keeps them as workflow artifacts. A version tag also publishes them on a
+# GitHub Release, either way:
+#
+#   - push a tag:   git tag v1.2.0 && git push origin v1.2.0
+#   - or on GitHub: Releases -> Draft a new release -> new tag v1.2.0 -> Publish
+#     (the files are attached to that release when the build finishes)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - test
+    tags:
+      - 'v*'
+  release:
+    types: [published]
+
+# Publishing a release from the web page can fire both the tag push and the
+# release event; run them one after the other so uploads do not collide.
+concurrency:
+  group: build-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build application
+        shell: cmd
+        run: build-windows.bat
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=${{ needs.version.outputs.version }}" packaging\windows\atem-graphics.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/release/*.exe
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    # The oldest supported runner keeps the bundled app compatible with
+    # older glibc versions (Ubuntu 22.04, Debian 12 and newer).
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt PyInstaller==6.22.3
+
+      - name: Run tests
+        run: python -m pytest tests -q
+
+      - name: Build package
+        env:
+          PYTHON: python
+        run: scripts/build-linux.sh "${{ needs.version.outputs.version }}"
+
+      - name: Smoke-test the packaged app
+        run: |
+          app=dist/release/ATEMGraphics-*-linux-x86_64/app/atem-graphics
+          $app --web --no-browser --port 8700 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8700/ && break; sleep 1; done
+          curl -sf -o /dev/null http://127.0.0.1:8700/
+          kill %1
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: dist/release/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build outputs
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Write release notes
+        run: sed "s/{{VERSION}}/${{ needs.version.outputs.version }}/g" packaging/release-notes.md > release-notes.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-files/* --clobber
+            # A release written on the web page with no text gets the install notes.
+            if [[ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" release-files/* \
+              --title "ATEM Graphics ${{ needs.version.outputs.version }}" \
+              --notes-file release-notes.md
+          fi

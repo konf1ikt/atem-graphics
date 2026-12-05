@@ -1,0 +1,7 @@
+# Everything needed to run the test suite on Linux and macOS:
+#
+#   .venv/bin/pip install -r requirements-dev.txt
+#   .venv/bin/python -m pytest tests
+
+-r requirements.txt
+pytest==9.2.0

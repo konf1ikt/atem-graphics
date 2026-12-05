@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual environment
+.venv/
+.venv-windows/
+.build-windows/
+build/
+dist/
+*.spec
+
+# IDE files
+.vscode/
+.idea/
+
+# macOS
+.DS_Store
+
+# Linux
+*~
+
+# Generated images
+assets/png/

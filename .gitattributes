@@ -1,0 +1,9 @@
+# Windows CI runners check files out with CRLF line endings by default, which
+# stops `git apply` from matching the patch against pyatem's LF sources.
+*.patch text eol=lf
+
+# Shell scripts must stay LF or they break on Linux/macOS.
+*.sh text eol=lf
+
+# Batch files are the reverse: cmd.exe wants CRLF.
+*.bat text eol=crlf

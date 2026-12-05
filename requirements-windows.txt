@@ -1,0 +1,25 @@
+# Dependencies for the Windows desktop build (see build-windows.bat).
+#
+# pyatem is deliberately not listed here. Its only release is a source package
+# that does not compile with MSVC, so build-windows.bat downloads pyatem==0.10.0,
+# applies patches/pyatem-windows-msvc.patch, builds a wheel and installs that
+# with --no-deps. Because of --no-deps, pyatem's own dependencies (such as
+# pyusb) have to be listed below.
+
+# Image and PSD handling
+pillow==12.3.0
+psd-tools==1.17.4
+numpy==2.5.1
+attrs==26.1.0
+typing_extensions==4.16.0
+
+# ATEM control and pyatem's dependencies
+PyATEMMax==1.0b9
+pyusb==1.3.1
+
+# Desktop window: pywebview on the Windows WebView2 backend
+pywebview==6.2.1
+pythonnet==3.2.1
+
+# Packaging
+PyInstaller==6.22.3
