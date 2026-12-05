@@ -1,5 +1,6 @@
 """Planning Center leaders, library matching, and the Service endpoints (no network, no real PSDs)."""
 
+import io
 import json
 import os
 import stat
@@ -215,6 +216,32 @@ def test_service_lists_leaders_with_their_graphics(service_setup):
     rows = {row["leader"]: row for row in request(port, "/api/service", {})[1]["leaders"]}
     assert (rows["Lee Harmon"]["status"], rows["Lee Harmon"]["file"]["file"]) == ("chosen", "JO.psd")
     assert rows["Newcomer Person"]["status"] == "skipped"
+
+
+def test_service_reports_where_the_time_went(service_setup):
+    port, _ = service_setup
+    first = request(port, "/api/service", {})[1]["timings"]
+    assert first[0].startswith("Library: ") and "read again" in first[0]
+    assert first[1].startswith("Planning Center: ")
+    assert first[-1].startswith("Total: ")
+    # The second load reads every graphic from the cache.
+    assert "all from the cache" in request(port, "/api/service", {})[1]["timings"][0]
+
+
+def test_client_counts_requests_and_the_slowest(monkeypatch):
+    class Reply:
+        def __enter__(self):
+            return io.BytesIO(b'{"data": []}')
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(pco.urllib.request, "urlopen", lambda request, timeout: Reply())
+    client = pco.Client("id", "secret")
+    client.get(f"{pco.API}/service_types")
+    client.get(f"{pco.API}/service_types")
+    assert client.requests == 2
+    assert client.slowest >= 0
 
 
 def test_service_needs_credentials(server_port):

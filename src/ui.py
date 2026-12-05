@@ -912,11 +912,15 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json({'error': 'Dates look like 2026-12-06'}, 400)
                 return
+        started = time.monotonic()
         try:
             entries = library_entries()
         except (FileNotFoundError, ValueError) as exc:
             self._send_json({'error': str(exc)}, 400)
             return
+        index = dict(l3_library.LAST_INDEX_STATS)
+        library_seconds = time.monotonic() - started
+        pco_started = time.monotonic()
         try:
             client = pco.Client(*credentials)
             service_type = pco.find_service_type(client, settings.get('pcoServiceType', ''))
@@ -926,10 +930,22 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({'error': str(exc)}, 400)
             return
 
+        pco_seconds = time.monotonic() - pco_started
+        match_started = time.monotonic()
         found = pco.leaders_from_plan(items, settings.get('pcoLeaderColumn') or 'Leader',
                                       pco.parse_groups(settings.get('groups', '')))
         rows = leader_rows(found['leaders'], entries, config.get('leaderChoices', {}))
+        timings = [
+            f'Library: {library_seconds:.1f} s ({index["files"]} files, '
+            + (f'{index["reread"]} read again because they were new, changed or not cached)'
+               if index['reread'] else 'all from the cache)'),
+            f'Planning Center: {pco_seconds:.1f} s ({client.requests} requests, slowest {client.slowest:.1f} s)',
+            f'Matching leaders: {time.monotonic() - match_started:.1f} s',
+            f'Total: {time.monotonic() - started:.1f} s',
+        ]
+        logger.info('Plan loaded. %s', '; '.join(timings))
         self._send_json({
+            'timings': timings,
             'plan': pco.plan_summary(plan, service_type),
             'leaders': rows,
             'groups': found['groups'],

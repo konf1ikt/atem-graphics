@@ -1685,7 +1685,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         svc.include = Object.fromEntries(data.leaders.map(r => [r.key, !!r.file]));
         const p = data.plan;
         $('servicePlan').textContent = [p.dates || p.date, p.title || p.series].filter(Boolean).join(' · ');
-        addLog('info', `Loaded ${p.serviceType} plan for ${p.dates || p.date}: ${data.leaders.length} leaders.`);
+        addLog('info', `Loaded ${p.serviceType} plan for ${p.dates || p.date}: ${data.leaders.length} leaders.`, data.timings);
       } catch (err) {
         svc.rows = [];
         const needsSetup = /Settings/.test(err.message);

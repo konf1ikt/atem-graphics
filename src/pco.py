@@ -17,6 +17,7 @@ import base64
 import datetime as dt
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,6 +35,9 @@ class Client:
     def __init__(self, app_id: str, secret: str) -> None:
         token = base64.b64encode(f'{app_id}:{secret}'.encode()).decode()
         self._auth = f'Basic {token}'
+        # Requests made and the slowest one, in seconds (shown with a plan's timings).
+        self.requests = 0
+        self.slowest = 0.0
 
     def get(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if params:
@@ -41,6 +45,8 @@ class Client:
         if not url.startswith(API):
             raise PCOError('Refusing to send Planning Center credentials outside its API')
         request = urllib.request.Request(url, headers={'Authorization': self._auth, 'Accept': 'application/json'})
+        started = time.monotonic()
+        self.requests += 1
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
                 return json.load(response)
@@ -55,6 +61,8 @@ class Client:
             raise PCOError(f'Could not reach Planning Center: {reason}') from exc
         except ValueError as exc:
             raise PCOError('Planning Center sent a response that is not JSON') from exc
+        finally:
+            self.slowest = max(self.slowest, time.monotonic() - started)
 
     def get_all(self, url: str, params: dict[str, Any] | None = None, max_pages: int = 20) -> dict[str, list]:
         result: dict[str, list] = {'data': [], 'included': []}

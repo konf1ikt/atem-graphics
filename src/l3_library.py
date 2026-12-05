@@ -25,6 +25,7 @@ import json
 import logging
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +146,11 @@ def _png_lines(path: Path) -> tuple[list[str], bool]:
     return [path.stem], False
 
 
+# How the last build_index() went: files found, files read again (not in the
+# cache or changed since), and seconds spent; shown when a plan loads slowly.
+LAST_INDEX_STATS: dict[str, Any] = {'files': 0, 'reread': 0, 'seconds': 0.0}
+
+
 def build_index(folder: Path, cache_path: Path | None = None) -> list[dict[str, Any]]:
     """Index the library folder (and its subfolders), reusing cached results."""
 
@@ -172,6 +178,7 @@ def build_index(folder: Path, cache_path: Path | None = None) -> list[dict[str, 
 
         entries: list[dict[str, Any]] = []
         fresh: dict[str, Any] = {}
+        started, reread = time.monotonic(), 0
         for path in files:
             relative = path.relative_to(folder).as_posix()
             stat = path.stat()
@@ -180,6 +187,7 @@ def build_index(folder: Path, cache_path: Path | None = None) -> list[dict[str, 
             if cached and cached.get('stamp') == stamp:
                 lines, generated = cached['lines'], cached.get('generated', False)
             else:
+                reread += 1
                 try:
                     if path.suffix.lower() == '.psd':
                         lines, generated = _psd_lines(path), False
@@ -206,6 +214,10 @@ def build_index(folder: Path, cache_path: Path | None = None) -> list[dict[str, 
                 Path(cache_path).write_text(json.dumps({'folder': str(folder), 'files': fresh}), encoding='utf-8')
             except OSError as exc:
                 logger.warning('Could not save the library index: %s', exc)
+        LAST_INDEX_STATS.update(files=len(files), reread=reread, seconds=time.monotonic() - started)
+        if reread:
+            logger.info('Library index: read %d new or changed of %d files in %.1f s',
+                        reread, len(files), LAST_INDEX_STATS['seconds'])
         return entries
 
 
