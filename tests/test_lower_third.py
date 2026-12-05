@@ -7,7 +7,14 @@ from PIL import Image
 
 import lower_third
 
-FONT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+# DejaVu Sans, where common Linux distributions install it.
+FONT_LOCATIONS = [
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),   # Debian, Ubuntu
+    Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),               # Arch
+    Path("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"), # Fedora
+    Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),            # openSUSE and others
+]
+FONT = next((path for path in FONT_LOCATIONS if path.is_file()), FONT_LOCATIONS[0])
 pytestmark = pytest.mark.skipif(not FONT.is_file(), reason="needs the DejaVu Sans font")
 
 GREEN = (21, 161, 74, 255)
