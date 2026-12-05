@@ -9,6 +9,7 @@ import json
 import logging
 import shutil
 import socket
+import string
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ import atem_discovery
 import atem_monitor
 import l3_library
 import pco
+import remote_access
 from atem_diagnostics import run_diagnostics
 from atem_graphics import (
     _close_pyatem_connection,
@@ -45,18 +47,24 @@ from atem_graphics import (
     take_dsk_off_air,
     upload_still,
 )
-from ui_page import HTML_PAGE
+from ui_page import HTML_PAGE, LOGIN_PAGE
 
 logger = logging.getLogger(__name__)
-UI_BUILD = "2026-12-02.1"
+UI_BUILD = "2026-12-05.1"
 RUN_REQUEST_LOCK = threading.Lock()
 RUN_REQUEST_COOLDOWN_SECONDS = 1.5
 BATCH_UPLOAD_PAUSE_SECONDS = 2
 
-# The server only listens on loopback, but a web page open in the same browser
-# can still send requests to it. POSTs must therefore carry a custom header (a
-# cross-site page cannot add one without a CORS preflight, which this server
-# never grants) and must name a loopback host, which also defeats DNS rebinding.
+# The main server only listens on loopback, but a web page open in the same
+# browser can still send requests to it. POSTs must therefore carry a custom
+# header (a cross-site page cannot add one without a CORS preflight, which this
+# server never grants) and must name a loopback host, which also defeats DNS
+# rebinding.
+#
+# The remote-control listener (remote_access.py) is reachable from the network,
+# so it also requires a login. Its session cookie is SameSite=Strict and bound
+# to the address the device logged in on, so a rebound hostname never has one;
+# the custom header and a same-origin Origin are still required.
 API_HEADER_NAME = 'X-ATEM-CG'
 API_HEADER_VALUE = '1'
 LOOPBACK_HOSTNAMES = {'127.0.0.1', 'localhost', '::1'}
@@ -80,6 +88,16 @@ SINGLE_FILE_KINDS = {
     'template': ('Photoshop file', ('*.psd', '*.PSD')),
 }
 RUN_ACTIONS = {'prepare', 'convert', 'upload', 'download', 'clear', 'load', 'unload', 'diagnose'}
+# Routes a remote device may not use: native file dialogs open on this
+# computer's screen, and remote access is managed only from this computer.
+LOCAL_ONLY_ROUTES = {'/api/browse-file', '/api/remote'}
+MAX_DIR_ENTRIES = 2000
+DIR_KINDS = {
+    'directory': (),
+    'files': tuple(sorted(IMAGE_EXTENSIONS)),
+    'font': ('.otf', '.ttf'),
+    'template': ('.psd',),
+}
 
 
 def resource_path(relative: str) -> Path:
@@ -316,6 +334,57 @@ def generator_files() -> tuple[Path, Path]:
 
 
 # --------------------------------------------------------------------------
+# Remote control (the LAN listener itself lives in remote_access.py).
+
+def filesystem_roots() -> list[dict[str, str]]:
+    """Starting points for the remote page's file browser."""
+
+    roots = [{'name': 'Home', 'path': str(Path.home())}]
+    if sys.platform == 'win32':
+        roots += [{'name': f'{letter}:', 'path': f'{letter}:\\'} for letter in string.ascii_uppercase[2:]
+                  if Path(f'{letter}:\\').exists()]
+    else:
+        roots.append({'name': 'Computer', 'path': '/'})
+    library = str(app_config.load_config()['settings'].get('libraryDir') or '').strip()
+    if library:
+        roots.insert(1, {'name': 'Library', 'path': library})
+    return roots
+
+
+def remote_status() -> dict[str, Any]:
+    settings = app_config.load_config()['settings']
+    return {
+        **remote_access.listener.status(),
+        'enabled': bool(settings.get('remoteEnabled')),
+        'configuredPort': settings.get('remotePort') or remote_access.DEFAULT_PORT,
+    }
+
+
+def start_remote_listener(port: int | None = None) -> None:
+    """Start (or move) the LAN listener on ``port`` or the saved port."""
+
+    if port is None:
+        port = int(app_config.load_config()['settings'].get('remotePort') or remote_access.DEFAULT_PORT)
+    remote_access.listener.start(UiHTTPRequestHandler, port)
+
+
+def start_remote_at_launch(force: bool = False, port: int | None = None) -> None:
+    """Start remote control when it is turned on in Settings or asked for with --remote."""
+
+    if not force and not app_config.load_config()['settings'].get('remoteEnabled'):
+        return
+    try:
+        start_remote_listener(port)
+    except (ValueError, RuntimeError) as exc:
+        if force:
+            raise SystemExit(f'Remote control could not start: {exc}') from exc
+        logger.warning('Remote control is turned on but could not start: %s', exc)
+        return
+    for url in remote_access.listener.status()['urls'] or [f'http://<this computer>:{remote_access.listener.port}']:
+        print(f'ATEM Graphics remote control: {url}', flush=True)
+
+
+# --------------------------------------------------------------------------
 # Thumbnails for the queue, cached by path, size and modification time.
 
 _THUMB_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
@@ -362,24 +431,53 @@ def make_thumbnail(path: Path) -> dict[str, Any]:
 
 
 class UiHTTPRequestHandler(BaseHTTPRequestHandler):
-    def _set_headers(self, status_code: int = 200, content_type: str = 'text/html', length: int | None = None) -> None:
+    @property
+    def is_remote(self) -> bool:
+        """True on the remote-control listener, where every request needs a login."""
+
+        return bool(getattr(self.server, 'remote', False))
+
+    @property
+    def client_ip(self) -> str:
+        return str(self.client_address[0]) if self.client_address else ''
+
+    def _set_headers(self, status_code: int = 200, content_type: str = 'text/html', length: int | None = None,
+                     headers: list[tuple[str, str]] | None = None) -> None:
         self.send_response(status_code)
         self.send_header('Content-Type', content_type)
         self.send_header('Cache-Control', 'no-store, max-age=0')
+        # The UI is never meant to be shown inside another site's frame.
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        for name, value in headers or ():
+            self.send_header(name, value)
         if length is not None:
             self.send_header('Content-Length', str(length))
         self.end_headers()
 
+    def _session_token(self) -> str | None:
+        return remote_access.token_from_cookie(self.headers.get('Cookie'))
+
+    def _logged_in(self) -> bool:
+        return not self.is_remote or remote_access.session_valid(self._session_token())
+
     def do_GET(self) -> None:
         if self.path in ('/', '/index.html'):
-            page = (
-                HTML_PAGE
-                .replace('__UI_BUILD__', UI_BUILD)
-                .replace('__API_HEADER_NAME__', API_HEADER_NAME)
-                .replace('__API_HEADER_VALUE__', API_HEADER_VALUE)
-            ).encode('utf-8')
-            self._set_headers(200, 'text/html; charset=utf-8', len(page))
-            self.wfile.write(page)
+            if not self._logged_in():
+                page = LOGIN_PAGE.replace('__API_HEADER_NAME__', API_HEADER_NAME).replace('__API_HEADER_VALUE__', API_HEADER_VALUE)
+            else:
+                page = (
+                    HTML_PAGE
+                    .replace('__UI_BUILD__', UI_BUILD)
+                    .replace('__API_HEADER_NAME__', API_HEADER_NAME)
+                    .replace('__API_HEADER_VALUE__', API_HEADER_VALUE)
+                    .replace('__REMOTE__', 'true' if self.is_remote else 'false')
+                )
+            body = page.encode('utf-8')
+            self._set_headers(200, 'text/html; charset=utf-8', len(body))
+            self.wfile.write(body)
             return
 
         icon_route = ICON_ROUTES.get(self.path)
@@ -400,10 +498,16 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             return False
 
         try:
-            host = urlsplit('//' + self.headers.get('Host', '')).hostname
+            host_header = self.headers.get('Host', '')
+            host = urlsplit('//' + host_header).hostname
         except ValueError:
             return False
-        if host not in LOOPBACK_HOSTNAMES:
+        if self.is_remote:
+            # Any name or address of this computer is fine (the login protects
+            # the listener), but a browser's Origin must be that same host.
+            if not host:
+                return False
+        elif host not in LOOPBACK_HOSTNAMES:
             return False
 
         origin = self.headers.get('Origin')
@@ -412,7 +516,12 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
                 parsed = urlsplit(origin)
             except ValueError:
                 return False
-            if parsed.scheme != 'http' or parsed.hostname not in LOOPBACK_HOSTNAMES:
+            if parsed.scheme != 'http':
+                return False
+            if self.is_remote:
+                if parsed.netloc.lower() != host_header.lower():
+                    return False
+            elif parsed.hostname not in LOOPBACK_HOSTNAMES:
                 return False
 
         return True
@@ -444,12 +553,29 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({'error': 'Forbidden: request did not come from the ATEM Graphics page'}, 403)
             return
 
+        if self.is_remote:
+            if self.path == '/api/login':
+                self._handle_login()
+                return
+            if self.path == '/api/logout':
+                remote_access.end_session(self._session_token())
+                self._send_json({'ok': True}, headers=[('Set-Cookie', remote_access.expired_cookie())])
+                return
+            if not self._logged_in():
+                self._send_json({'error': 'Log in to control ATEM Graphics remotely', 'login': True}, 401)
+                return
+            if self.path in LOCAL_ONLY_ROUTES:
+                self._send_json({'error': 'Only available on the computer running ATEM Graphics'}, 403)
+                return
+
         if self.path == '/api/stage':
             self._handle_stage()
             return
 
         routes = {
             '/api/browse-file': self._handle_browse,
+            '/api/list-dir': self._handle_list_dir,
+            '/api/remote': self._handle_remote,
             '/api/config': self._handle_config,
             '/api/scan': self._handle_scan,
             '/api/probe': self._handle_probe,
@@ -475,6 +601,8 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         data = self._read_json()
         if data is None:
             return
+        if self.is_remote and self.path == '/api/run':
+            logger.info('Remote %s from %s', data.get('action'), self.client_ip)
         handler(data)
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -503,6 +631,9 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_config(self, data: dict[str, Any]) -> None:
         update = data.get('update')
+        if self.is_remote and isinstance(update, dict) and isinstance(update.get('settings'), dict):
+            settings = {k: v for k, v in update['settings'].items() if k not in app_config.LOCAL_ONLY_SETTINGS}
+            update = {**update, 'settings': settings}
         try:
             config = app_config.update_config(update) if isinstance(update, dict) else app_config.load_config()
         except (ValueError, OSError) as exc:
@@ -519,6 +650,97 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({'error': str(exc)}, 400)
             return
         self._send_json(result)
+
+    # ------------------------------------------------------- remote control
+
+    def _handle_login(self) -> None:
+        data = self._read_json()
+        if data is None:
+            return
+        client = self.client_ip
+        wait = remote_access.login_wait_seconds(client)
+        if wait:
+            self._send_json({'error': f'Too many wrong passwords. Try again in {wait} seconds.'}, 429,
+                            headers=[('Retry-After', str(wait))])
+            return
+        if not remote_access.check_password(str(data.get('password') or '')):
+            remote_access.record_failure(client)
+            logger.warning('Remote login failed from %s', client)
+            self._send_json({'error': 'Wrong password'}, 401)
+            return
+        remote_access.clear_failures(client)
+        token = remote_access.start_session(client)
+        logger.info('Remote login from %s', client)
+        self._send_json({'ok': True}, headers=[('Set-Cookie', remote_access.session_cookie(token))])
+
+    def _handle_remote(self, data: dict[str, Any]) -> None:
+        """Remote-control status and settings (only from this computer)."""
+
+        action = str(data.get('action') or 'status')
+        try:
+            if action == 'set-password':
+                remote_access.set_password(str(data.get('password') or ''))
+                if app_config.load_config()['settings'].get('remoteEnabled'):
+                    start_remote_listener()
+            elif action == 'enable':
+                update: dict[str, Any] = {'remoteEnabled': True}
+                if data.get('port') is not None:
+                    update['remotePort'] = data['port']
+                if not remote_access.has_password():
+                    raise ValueError('Set a remote password first')
+                app_config.update_config({'settings': update})
+                start_remote_listener()
+            elif action == 'disable':
+                app_config.update_config({'settings': {'remoteEnabled': False}})
+                remote_access.listener.stop()
+            elif action == 'logout-all':
+                remote_access.end_all_sessions()
+            elif action != 'status':
+                raise ValueError('Unknown remote action')
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._send_json({**remote_status(), 'error': str(exc)}, 400)
+            return
+        self._send_json(remote_status())
+
+    def _handle_list_dir(self, data: dict[str, Any]) -> None:
+        """Folders and matching files in a folder on this computer (the remote page's file browser)."""
+
+        kind = str(data.get('kind') or 'directory')
+        if kind not in DIR_KINDS:
+            self._send_json({'error': 'Unknown file kind'}, 400)
+            return
+        text = str(data.get('path') or '').strip()
+        folder = Path(text).expanduser() if text else Path.home()
+        if folder.is_file():
+            folder = folder.parent
+        try:
+            folder = folder.resolve()
+            entries = sorted(folder.iterdir(), key=lambda entry: entry.name.lower())
+        except OSError as exc:
+            self._send_json({'error': f'Cannot open {folder}: {exc.strerror or exc}', 'roots': filesystem_roots()}, 400)
+            return
+        extensions = DIR_KINDS[kind]
+        dirs, files = [], []
+        for entry in entries:
+            if entry.name.startswith('.'):
+                continue
+            try:
+                if entry.is_dir():
+                    dirs.append({'name': entry.name, 'path': str(entry)})
+                elif extensions and entry.suffix.lower() in extensions and entry.is_file():
+                    files.append({'name': entry.name, 'path': str(entry), 'size': entry.stat().st_size})
+            except OSError:
+                continue
+            if len(dirs) + len(files) >= MAX_DIR_ENTRIES:
+                break
+        parent = folder.parent if folder.parent != folder else None
+        self._send_json({
+            'path': str(folder),
+            'parent': str(parent) if parent else None,
+            'dirs': dirs,
+            'files': files,
+            'roots': filesystem_roots(),
+        })
 
     # ------------------------------------------- Planning Center and library
 
@@ -853,9 +1075,9 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             return {'error': f'Zenity path picker failed: {exc}'}
 
-    def _send_json(self, data: dict[str, Any], status: int = 200) -> None:
+    def _send_json(self, data: dict[str, Any], status: int = 200, headers: list[tuple[str, str]] | None = None) -> None:
         body = json.dumps(data).encode('utf-8')
-        self._set_headers(status, 'application/json', len(body))
+        self._set_headers(status, 'application/json', len(body), headers)
         self.wfile.write(body)
 
     # ----------------------------------------------------------- run actions
@@ -1150,11 +1372,12 @@ def _create_ui_server(port: int = 8000) -> tuple[ThreadingHTTPServer, int]:
     return server, port
 
 
-def run_ui(port: int = 8000, open_browser: bool = True) -> None:
+def run_ui(port: int = 8000, open_browser: bool = True, remote: bool = False, remote_port: int | None = None) -> None:
     server, port = _create_ui_server(port)
 
     logger.info('Starting UI server on http://127.0.0.1:%d', port)
     print(f'ATEM Graphics: http://127.0.0.1:{port}', flush=True)
+    start_remote_at_launch(remote, remote_port)
     if open_browser:
         webbrowser.open(f'http://127.0.0.1:{port}', new=2)
     try:
@@ -1162,12 +1385,13 @@ def run_ui(port: int = 8000, open_browser: bool = True) -> None:
     except KeyboardInterrupt:
         logger.info('Shutting down UI server')
     finally:
+        remote_access.listener.stop()
         atem_monitor.stop_all()
         server.shutdown()
         server.server_close()
 
 
-def run_desktop_ui(port: int = 8000) -> None:
+def run_desktop_ui(port: int = 8000, remote: bool = False, remote_port: int | None = None) -> None:
     try:
         import webview
     except ImportError as exc:
@@ -1183,6 +1407,7 @@ def run_desktop_ui(port: int = 8000) -> None:
 
     thread = threading.Thread(target=server.serve_forever, name='atem-ui-server', daemon=True)
     thread.start()
+    start_remote_at_launch(remote, remote_port)
 
     try:
         webview.create_window('ATEM Graphics', url, min_size=(1024, 700))
@@ -1194,10 +1419,52 @@ def run_desktop_ui(port: int = 8000) -> None:
         ) from exc
     finally:
         logger.info('Shutting down desktop UI server')
+        remote_access.listener.stop()
         atem_monitor.stop_all()
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def add_remote_arguments(parser: Any) -> None:
+    """The remote-control options shared by ui.py and the packaged app."""
+
+    parser.add_argument('--remote', action='store_true',
+                        help='let other devices on the network control the app (needs a remote password)')
+    parser.add_argument('--remote-port', type=int, default=None,
+                        help=f'port for remote control (default: the one in Settings, normally {remote_access.DEFAULT_PORT})')
+    parser.add_argument('--set-remote-password', action='store_true',
+                        help='set the remote-control password from the terminal, then exit')
+
+
+def set_remote_password_interactively() -> int:
+    import getpass
+
+    first = getpass.getpass('New remote-control password: ')
+    if first != getpass.getpass('Type it again: '):
+        print('The passwords did not match; nothing was changed.', file=sys.stderr)
+        return 1
+    try:
+        remote_access.set_password(first)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(f'Remote-control password saved to {remote_access.password_path()}.')
+    return 0
+
+
+def check_remote_arguments(args: Any) -> None:
+    """Handle --set-remote-password and refuse --remote without a password (exits)."""
+
+    if args.set_remote_password:
+        raise SystemExit(set_remote_password_interactively())
+    if args.remote_port is not None and not (
+        app_config.REMOTE_PORT_RANGE[0] <= args.remote_port <= app_config.REMOTE_PORT_RANGE[1]
+    ):
+        raise SystemExit(f'--remote-port must be between {app_config.REMOTE_PORT_RANGE[0]} and {app_config.REMOTE_PORT_RANGE[1]}')
+    if args.remote and not remote_access.has_password():
+        raise SystemExit('Set a remote-control password first: run with --set-remote-password, '
+                         'or set one in Settings > Remote control.')
 
 
 if __name__ == '__main__':
@@ -1208,9 +1475,11 @@ if __name__ == '__main__':
     parser.add_argument('--port', type=int, default=8000, help='Starting port for the UI server')
     parser.add_argument('--desktop', action='store_true', help='Run as a native desktop app using pywebview')
     parser.add_argument('--no-browser', action='store_true', help='Do not auto-open a browser tab in web mode')
+    add_remote_arguments(parser)
     args = parser.parse_args()
+    check_remote_arguments(args)
 
     if args.desktop:
-        run_desktop_ui(port=args.port)
+        run_desktop_ui(port=args.port, remote=args.remote, remote_port=args.remote_port)
     else:
-        run_ui(port=args.port, open_browser=not args.no_browser)
+        run_ui(port=args.port, open_browser=not args.no_browser, remote=args.remote, remote_port=args.remote_port)

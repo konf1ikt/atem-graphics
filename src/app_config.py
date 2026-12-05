@@ -48,7 +48,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     'pcoServiceType': '',
     'pcoLeaderColumn': 'Leader',
     'groups': 'Choir, Praise Team, Praise/Choir, Joyful Ringers, Bell Choir, Band',
+    # Remote control from other devices on the network (see remote_access.py)
+    'remoteEnabled': False,
+    'remotePort': 8080,
 }
+
+# Settings a remote device may not change: they decide whether it can connect.
+LOCAL_ONLY_SETTINGS = {'remoteEnabled', 'remotePort'}
+REMOTE_PORT_RANGE = (1024, 65535)
 
 MAX_LEADER_CHOICES = 2000
 
@@ -134,7 +141,14 @@ def clean_settings(raw: Any) -> dict[str, Any]:
                 number = int(value)
             except (TypeError, ValueError):
                 continue
-            lower, upper = (1, 4) if key in ('mediaPlayer', 'dsk') else FADE_MS_RANGE if key == 'fadeMs' else (1, 9999)
+            if key in ('mediaPlayer', 'dsk'):
+                lower, upper = 1, 4
+            elif key == 'fadeMs':
+                lower, upper = FADE_MS_RANGE
+            elif key == 'remotePort':
+                lower, upper = REMOTE_PORT_RANGE
+            else:
+                lower, upper = 1, 9999
             cleaned[key] = min(max(number, lower), upper)
         else:
             cleaned[key] = _clean_text(value, 1024)

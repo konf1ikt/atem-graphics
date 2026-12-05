@@ -96,6 +96,7 @@ menu. You can also start the UI directly:
 .venv/bin/python src/ui.py                # browser, http://127.0.0.1:8000
 .venv/bin/python src/ui.py --desktop      # native window
 .venv/bin/python src/ui.py --no-browser   # do not open a browser tab
+.venv/bin/python src/ui.py --remote       # also allow remote control (see below)
 ```
 
 If the chosen port is busy, the UI tries the next nine ports and prints the
@@ -232,12 +233,68 @@ Uploaded images must match the switcher's video resolution. As a convenience,
 1280x720 artwork is scaled up to a 1920x1080 switcher; any other mismatch is
 rejected with an error that shows both sizes.
 
+### Remote control
+
+A phone, tablet or another computer on the same network can control the app
+while it runs on the computer connected to the switcher.
+
+1. In **Settings > Remote control**, type a password (at least 8 characters)
+   and press **Set**.
+2. Turn on **Allow remote control**. Settings shows the address to open on
+   the other device, for example `http://192.168.1.50:8080`. Change the port
+   there if 8080 is taken.
+3. Open that address on the other device and log in with the password.
+
+A remote device gets the whole UI. A few things work differently there:
+
+- **Add files** and **Add folder** take graphics from the remote device and
+  copy them to the app's computer.
+- The folder and file buttons in Settings (PNG folder, library, font,
+  template) browse the app's computer, not the remote device.
+- Exported and downloaded PNGs and diagnostics reports are saved on the app's
+  computer.
+- Turning remote control on or off, its password and its port can only be
+  changed on the app's computer. **Log out all remote devices** signs every
+  device out; setting a new password or restarting the app does too.
+
+Without the window (for example on a computer that only runs the app), set
+the password from a terminal and start with `--remote`:
+
+```bash
+.venv/bin/python src/ui.py --set-remote-password
+.venv/bin/python src/ui.py --no-browser --remote --remote-port 8080
+```
+
+The packaged Linux app takes the same options (`atem-graphics --web
+--remote`); on Windows use the Settings switch. `--remote` turns remote
+control on for that run only; the Settings switch turns it on every time the
+app starts.
+
+On Windows, the firewall asks whether to allow ATEM Graphics on the network
+the first time remote control starts. Allow it on private networks only.
+
 ### Security
 
-The UI server listens on `127.0.0.1` only. It also rejects any request that
-did not come from its own page (checked with a custom header and the `Host`
-and `Origin` headers), so a website open in the same browser cannot send
-commands to your switcher through it.
+The app's own window and browser tab use a server that listens on
+`127.0.0.1` only. It rejects any request that did not come from its own page
+(checked with a custom header and the `Host` and `Origin` headers), so a
+website open in the same browser cannot send commands to your switcher
+through it.
+
+Remote control adds a second listener on every network interface, and only
+while it is turned on. Every request to it needs a login: the password is
+stored as a salted PBKDF2 hash in `remote-password.json` next to
+`config.json`, readable only by your user account, and a login gives the
+device a session cookie (`HttpOnly`, `SameSite=Strict`) that lasts 14 days or
+until the app restarts. Five wrong passwords from one address within five
+minutes lock that address out for the rest of those five minutes. Requests
+still need the custom header and an `Origin` matching the address, so other
+websites cannot use a logged-in device either.
+
+The connection is plain HTTP, so someone who can watch the network traffic
+could read the password. Use remote control on a network you trust, not on
+public Wi-Fi. A logged-in device can do everything the app can, including
+browsing folders on the app's computer.
 
 ## Command line
 
@@ -392,6 +449,7 @@ src/ui.py                local web UI server and desktop launcher
 src/ui_page.py           the UI page (HTML, CSS and JavaScript, all inline)
 src/atem_discovery.py    network scan and switcher probe (UDP 9910)
 src/app_config.py        saved switchers and settings (config.json)
+src/remote_access.py     remote control: password, logins and the network listener
 src/pco.py               Planning Center plans and their leaders
 src/l3_library.py        lower-third library index, matching and new graphics
 src/lower_third.py       draws a lower third from a template PSD
@@ -443,6 +501,10 @@ and run `./run.sh`; it sets up its own virtualenv on first use.
 - **"Path picker unavailable" on Linux**: the app falls back to the
   browser's own file picker; install the Tk runtime or zenity for native
   dialogs. Dragging files onto the window always works.
+- **A remote device cannot open the address**: check that both devices are on
+  the same network, that remote control shows **On** in Settings, and that
+  the computer's firewall allows the remote-control port (8080 by default).
+  Some guest Wi-Fi networks keep devices from reaching each other.
 - **Scan finds nothing**: the computer and the switcher must be on the same
   subnet, or type the switcher's subnet into the scan box. Firewalls that
   block outgoing or incoming UDP 9910 also hide switchers. You can always add

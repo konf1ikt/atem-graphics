@@ -31,24 +31,28 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--web', action='store_true', help='open the UI in your web browser instead of a window')
     parser.add_argument('--port', type=int, default=8000, help='first port to try for the local UI server')
     parser.add_argument('--no-browser', action='store_true', help='with --web: do not open a browser tab')
+
+    import ui
+
+    ui.add_remote_arguments(parser)
     args = parser.parse_args(argv)
+    ui.check_remote_arguments(args)
 
     if sys.platform.startswith('linux'):
         # The Linux build bundles Qt WebEngine; without this pywebview tries
         # GTK first and logs a traceback when it is missing.
         os.environ.setdefault('PYWEBVIEW_GUI', 'qt')
 
-    from ui import run_desktop_ui, run_ui
-
+    remote = {'remote': args.remote, 'remote_port': args.remote_port}
     if not args.web:
         try:
-            run_desktop_ui(port=args.port)
+            ui.run_desktop_ui(port=args.port, **remote)
             return
         except RuntimeError as exc:
             cause = f' ({exc.__cause__})' if exc.__cause__ else ''
             logging.getLogger('atem-graphics').warning('%s%s Opening the browser UI instead.', exc, cause)
 
-    run_ui(port=args.port, open_browser=not args.no_browser)
+    ui.run_ui(port=args.port, open_browser=not args.no_browser, **remote)
 
 
 if __name__ == '__main__':

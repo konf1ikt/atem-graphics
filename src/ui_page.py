@@ -1,7 +1,8 @@
 """The single-page UI served by ui.py.
 
-Placeholders (__UI_BUILD__, __API_HEADER_NAME__, __API_HEADER_VALUE__) are
-filled in by the server. Everything is inline so the app works offline.
+Placeholders (__UI_BUILD__, __API_HEADER_NAME__, __API_HEADER_VALUE__,
+__REMOTE__) are filled in by the server. Everything is inline so the app works
+offline. LOGIN_PAGE is what a remote device sees until it logs in.
 """
 
 HTML_PAGE = r"""<!DOCTYPE html>
@@ -327,6 +328,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .settings-path { display: flex; gap: 8px; }
     .settings-path .field { flex: 1; }
     .fine { font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
+    .remote-urls { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 0; }
+    .remote-urls a { color: var(--accent); font-weight: 600; font-size: 13px; word-break: break-all; }
+    /* Stays visible on phones, where the rest of the brand text is hidden. */
+    .brand .remote-tag:not([hidden]) { display: inline-block; }
+    .brand .remote-tag { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); background: var(--accent-soft); padding: 2px 7px; border-radius: 99px; }
+
+    /* ---------- File browser for paths on the app's computer (remote devices) ---------- */
+    .path-dialog { width: min(560px, calc(100vw - 24px)); max-height: min(640px, calc(100vh - 40px)); padding: 0; color: var(--text);
+      background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+    .path-dialog[open] { display: flex; flex-direction: column; }
+    .path-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+    .path-dialog .pop-section { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+    .path-roots { display: flex; flex-wrap: wrap; gap: 6px; }
+    .path-current { display: flex; gap: 8px; }
+    .path-current .field { flex: 1; }
+    .path-list { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; min-height: 160px; max-height: 360px; border: 1px solid var(--border); border-radius: 10px; }
+    .path-list li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid var(--border); font-size: 14px; }
+    .path-list li:last-child { border-bottom: 0; }
+    .path-list li:hover, .path-list li:focus { background: var(--surface-2); outline: none; }
+    .path-list li.picked { background: var(--accent-soft); }
+    .path-list li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .path-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
     /* ---------- Activity drawer ---------- */
     .activity { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -10px 30px rgba(0,0,0,.18); }
@@ -436,7 +459,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="busy-bar" id="busyBar"></div>
 
   <header class="topbar">
-    <div class="brand"><img src="/favicon.png" alt="" /><span>ATEM Graphics</span><small>__UI_BUILD__</small></div>
+    <div class="brand"><img src="/favicon.png" alt="" /><span>ATEM Graphics</span><small>__UI_BUILD__</small><span class="remote-tag" id="remoteTag" title="Controlling the app over the network" hidden>Remote</span></div>
     <button type="button" class="switcher-chip" id="switcherChip" aria-haspopup="dialog" aria-expanded="false">
       <span class="dot" id="chipDot"></span>
       <span class="chip-text"><strong id="chipName">Choose a switcher</strong><span id="chipSub">Scan or add one</span></span>
@@ -645,6 +668,26 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <input class="field" id="pcoGroups" placeholder="Choir, Praise Team" />
     </div>
     <div class="pop-section">
+      <div class="pop-title"><span>Remote control</span><span id="remoteStatus" class="badge muted">Off</span></div>
+      <div id="remoteLocal">
+        <label class="switch"><span>Allow remote control<small>Phones, tablets and other computers on this network can open the app after logging in with the password.</small></span><input type="checkbox" id="remoteEnabled" /></label>
+        <label class="label" for="remotePassword">Password</label>
+        <div class="settings-path">
+          <input class="field" id="remotePassword" type="password" autocomplete="new-password" placeholder="At least 8 characters" />
+          <button type="button" class="btn" id="remotePasswordSave">Set</button>
+        </div>
+        <label class="label" for="remotePort" style="margin-top:10px">Port</label>
+        <input class="field" id="remotePort" type="number" min="1024" max="65535" placeholder="8080" />
+        <div class="remote-urls" id="remoteUrls"></div>
+        <button type="button" class="btn ghost sm" id="remoteLogoutAll" style="margin-top:8px">Log out all remote devices</button>
+        <p class="fine" style="margin:8px 0 0">Open one of the addresses above on the other device. Use this only on a network you trust: the connection is not encrypted. Setting a new password logs every device out.</p>
+      </div>
+      <div id="remoteClient" hidden>
+        <p class="fine" style="margin:0 0 10px">You are controlling ATEM Graphics over the network. Folders and files in Settings are on the computer running the app; files you add from this device are copied to it.</p>
+        <button type="button" class="btn block" id="remoteLogout">Log out</button>
+      </div>
+    </div>
+    <div class="pop-section">
       <div class="pop-title"><span>Diagnostics</span></div>
       <p class="fine" style="margin:0 0 10px">Tests the selected switcher without changing anything on it, and saves a text report to the PNG folder (or Downloads). Attach it when reporting a problem with a switcher model.</p>
       <button type="button" class="btn block" id="diagnoseButton"><svg class="icon sm"><use href="#i-pulse"/></svg>Run diagnostics</button>
@@ -664,11 +707,29 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="drop-overlay" id="dropOverlay"><div class="dz-art"><svg class="icon lg"><use href="#i-download"/></svg></div><strong>Drop to add graphics</strong><span class="muted">Files and folders</span></div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
+  <dialog class="path-dialog" id="pathDialog" aria-labelledby="pathTitle">
+    <div class="pop-section">
+      <div class="pop-title"><span id="pathTitle">Choose a folder</span><span class="badge muted">On the app's computer</span></div>
+      <div class="path-roots" id="pathRoots"></div>
+      <div class="path-current">
+        <button type="button" class="btn sm" id="pathUp" title="Parent folder"><svg class="icon sm"><use href="#i-chevron-up"/></svg></button>
+        <input class="field" id="pathInput" spellcheck="false" aria-label="Folder" />
+      </div>
+      <ul class="path-list" id="pathList"></ul>
+      <div class="path-actions">
+        <button type="button" class="btn" id="pathCancel">Cancel</button>
+        <button type="button" class="btn primary" id="pathChoose">Use this folder</button>
+      </div>
+    </div>
+  </dialog>
+
   <input type="file" id="filePicker" multiple accept=".psd,.psb,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" hidden />
   <input type="file" id="folderPicker" webkitdirectory directory multiple hidden />
 
   <script>
     const API_HEADERS = { '__API_HEADER_NAME__': '__API_HEADER_VALUE__' };
+    // True when this page was opened from another device through remote control.
+    const REMOTE = __REMOTE__;
     const IMAGE_EXTENSIONS = ['psd', 'psb', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp'];
     const $ = id => document.getElementById(id);
 
@@ -698,6 +759,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       });
       let data = {};
       try { data = await response.json(); } catch {}
+      if (response.status === 401 && data.login) {
+        // The session ended (app restarted, password changed, logged out): show the login page.
+        location.reload();
+      }
       if (!response.ok) {
         const error = new Error(data.error || `Request failed (${response.status})`);
         error.data = data;
@@ -969,6 +1034,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     }
 
     async function pickFiles() {
+      // On a remote device the files come from that device, through the browser.
+      if (REMOTE) { $('filePicker').click(); return; }
       try {
         const data = await api('/api/browse-file', { kind: 'files' });
         if (data.paths && data.paths.length) {
@@ -980,6 +1047,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       $('filePicker').click();
     }
     async function pickFolder() {
+      if (REMOTE) { $('folderPicker').click(); return; }
       try {
         const data = await api('/api/browse-file', { kind: 'directory' });
         if (data.path) { await addFolderByPath(data.path); return; }
@@ -1404,7 +1472,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     $('switcherChip').addEventListener('click', () => togglePopover('switcherMenu', $('switcherChip')));
     $('settingsButton').addEventListener('click', () => togglePopover('settingsMenu', $('settingsButton')));
     document.addEventListener('mousedown', event => {
-      if (event.target.closest('.popover, #switcherChip, #settingsButton')) return;
+      if (event.target.closest('.popover, .path-dialog, #switcherChip, #settingsButton')) return;
       closePopovers();
     });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') closePopovers(); });
@@ -1535,7 +1603,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     $('outputDir').addEventListener('change', () => { saveSettings({ outputDir: $('outputDir').value.trim() }); renderQueue(); });
     $('outputBrowse').addEventListener('click', async () => {
       try {
-        const data = await api('/api/browse-file', { kind: 'directory', title: 'Choose where to save PNGs', suggestedPath: $('outputDir').value.trim() });
+        const data = await choosePath('directory', 'Choose where to save PNGs', $('outputDir').value.trim());
         if (data.path) { $('outputDir').value = data.path; saveSettings({ outputDir: data.path }); renderQueue(); }
         else if (data.error && !data.cancelled) toast(data.error, 'error');
       } catch (err) { toast(err.message, 'error'); }
@@ -1868,7 +1936,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     for (const [button, field, kind, title] of [['libraryBrowse', 'libraryDir', 'directory', 'Choose the lower-third library folder'], ['fontBrowse', 'fontPath', 'font', ''], ['templateBrowse', 'templatePath', 'template', '']]) {
       $(button).addEventListener('click', async () => {
         try {
-          const data = await api('/api/browse-file', { kind, title, suggestedPath: $(field).value.trim() || $('libraryDir').value.trim() });
+          const data = await choosePath(kind, title, $(field).value.trim() || $('libraryDir').value.trim());
           if (data.path) { $(field).value = data.path; $(field).dispatchEvent(new Event('change')); }
           else if (data.error && !data.cancelled) toast(data.error, 'error');
         } catch (err) { toast(err.message, 'error'); }
@@ -1876,6 +1944,143 @@ HTML_PAGE = r"""<!DOCTYPE html>
     }
     let pcoChecked = false;
     $('settingsButton').addEventListener('click', () => { if (!pcoChecked) { pcoChecked = true; refreshPcoStatus(true); } });
+
+    // ------------------------------------------------- choosing paths
+    // Settings paths are on the computer running the app. There, a native
+    // dialog opens; a remote device gets an in-page browser of that computer.
+    async function choosePath(kind, title, suggestedPath) {
+      if (!REMOTE) return api('/api/browse-file', { kind, title, suggestedPath });
+      const path = await browseServer(kind, title, suggestedPath);
+      return path ? { path } : { cancelled: true };
+    }
+
+    const PATH_TITLES = { directory: 'Choose a folder', font: 'Choose a font file', template: 'Choose a template PSD' };
+    const browser = { kind: 'directory', path: '', picked: '', resolve: null };
+    function browseServer(kind, title, start) {
+      return new Promise(resolve => {
+        if (browser.resolve) browser.resolve(null);
+        Object.assign(browser, { kind, picked: '', resolve });
+        $('pathTitle').textContent = title || PATH_TITLES[kind] || 'Choose';
+        $('pathChoose').textContent = kind === 'directory' ? 'Use this folder' : 'Choose';
+        closePopovers();
+        $('pathDialog').showModal();
+        loadServerDir(start || '');
+      });
+    }
+    function finishBrowse(path) {
+      const resolve = browser.resolve;
+      browser.resolve = null;
+      if ($('pathDialog').open) $('pathDialog').close();
+      if (resolve) resolve(path || null);
+    }
+    async function loadServerDir(path) {
+      $('pathList').innerHTML = '<li><span class="muted">Loading…</span></li>';
+      let data;
+      try {
+        data = await api('/api/list-dir', { path, kind: browser.kind });
+      } catch (err) {
+        data = err.data || {};
+        $('pathList').innerHTML = `<li><span>${esc(err.message)}</span></li>`;
+        if (data.roots) renderRoots(data.roots);
+        return;
+      }
+      browser.path = data.path;
+      browser.picked = '';
+      $('pathInput').value = data.path;
+      $('pathInput').scrollLeft = $('pathInput').scrollWidth;  // the end of a long path is the useful part
+      $('pathUp').disabled = !data.parent;
+      $('pathUp').dataset.path = data.parent || '';
+      renderRoots(data.roots || []);
+      const rows = [
+        ...data.dirs.map(d => `<li tabindex="0" data-dir="${esc(d.path)}">${icon('folder')}<span>${esc(d.name)}</span></li>`),
+        ...data.files.map(f => `<li tabindex="0" data-file="${esc(f.path)}">${icon('file')}<span>${esc(f.name)}</span><small class="muted">${fmtSize(f.size)}</small></li>`),
+      ];
+      $('pathList').innerHTML = rows.join('') || `<li><span class="muted">${browser.kind === 'directory' ? 'No folders here' : 'No matching files here'}</span></li>`;
+      $('pathChoose').disabled = browser.kind !== 'directory';
+    }
+    function renderRoots(roots) {
+      $('pathRoots').innerHTML = roots.map(r => `<button type="button" class="btn sm" data-dir="${esc(r.path)}">${esc(r.name)}</button>`).join('');
+    }
+    function pathRowAction(target, open) {
+      const row = target.closest('[data-dir], [data-file]');
+      if (!row) return;
+      if (row.dataset.dir !== undefined) { loadServerDir(row.dataset.dir); return; }
+      if (open) { finishBrowse(row.dataset.file); return; }
+      for (const el of $('pathList').querySelectorAll('.picked')) el.classList.remove('picked');
+      row.classList.add('picked');
+      browser.picked = row.dataset.file;
+      $('pathChoose').disabled = false;
+    }
+    $('pathList').addEventListener('click', event => pathRowAction(event.target, false));
+    $('pathList').addEventListener('dblclick', event => pathRowAction(event.target, true));
+    $('pathList').addEventListener('keydown', event => { if (event.key === 'Enter') pathRowAction(event.target, true); });
+    $('pathRoots').addEventListener('click', event => pathRowAction(event.target, false));
+    $('pathUp').addEventListener('click', () => { if ($('pathUp').dataset.path) loadServerDir($('pathUp').dataset.path); });
+    $('pathInput').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); loadServerDir($('pathInput').value.trim()); } });
+    $('pathCancel').addEventListener('click', () => finishBrowse(null));
+    $('pathChoose').addEventListener('click', () => finishBrowse(browser.kind === 'directory' ? browser.path : browser.picked));
+    $('pathDialog').addEventListener('close', () => finishBrowse(null));
+
+    // ------------------------------------------------------ remote control
+    const remotePort = () => ($('remotePort').value.trim() ? intValue('remotePort', 1024, 65535) : 8080);
+    function showRemote(data) {
+      const on = !!data.running;
+      $('remoteStatus').textContent = on ? 'On' : data.enabled && data.error ? 'Error' : 'Off';
+      $('remoteStatus').className = `badge ${on ? 'done' : data.enabled && data.error ? 'failed' : 'muted'}`;
+      // On when it runs, even if only started with --remote for this session.
+      $('remoteEnabled').checked = on || !!data.enabled;
+      $('remoteEnabled').disabled = !data.hasPassword && !on && !data.enabled;
+      $('remotePassword').placeholder = data.hasPassword ? 'Password is set; type a new one to change it' : 'At least 8 characters';
+      if (document.activeElement !== $('remotePort')) $('remotePort').value = (on ? data.port : data.configuredPort) || '';
+      const lines = on ? data.urls.map(url => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`) : [];
+      if (on && !data.urls.length) lines.push(`<span class="fine">Listening on port ${data.port}; use this computer's network address.</span>`);
+      if (on && data.sessions) lines.push(`<span class="fine">${data.sessions} device${data.sessions === 1 ? '' : 's'} logged in</span>`);
+      if (data.error) lines.push(`<span class="fine" style="color:var(--err)">${esc(data.error)}</span>`);
+      if (!data.hasPassword) lines.push('<span class="fine">Set a password to turn remote control on.</span>');
+      $('remoteUrls').innerHTML = lines.join('');
+      $('remoteLogoutAll').hidden = !on;
+    }
+    async function remoteAction(body) {
+      try { showRemote(await api('/api/remote', body)); return true; }
+      catch (err) { if (err.data && 'running' in err.data) showRemote(err.data); toast(err.message, 'error'); return false; }
+    }
+    if (REMOTE) {
+      $('remoteLocal').hidden = true;
+      $('remoteClient').hidden = false;
+      $('remoteTag').hidden = false;
+      $('remoteStatus').textContent = 'Connected';
+      $('remoteStatus').className = 'badge done';
+      $('addFiles').title = 'Add graphics from this device';
+      $('addFolder').title = 'Add a folder of graphics from this device';
+      $('remoteLogout').addEventListener('click', async () => {
+        try { await api('/api/logout'); } catch {}
+        location.reload();
+      });
+    } else {
+      $('remoteEnabled').addEventListener('change', async () => {
+        const port = remotePort();
+        const ok = await remoteAction($('remoteEnabled').checked ? { action: 'enable', port } : { action: 'disable' });
+        if (ok) toast($('remoteEnabled').checked ? 'Remote control is on.' : 'Remote control is off.', 'ok');
+      });
+      $('remotePasswordSave').addEventListener('click', async () => {
+        const password = $('remotePassword').value;
+        if (await remoteAction({ action: 'set-password', password })) {
+          $('remotePassword').value = '';
+          toast('Remote password saved. Remote devices need to log in again.', 'ok');
+        }
+      });
+      $('remotePassword').addEventListener('keydown', event => { if (event.key === 'Enter') $('remotePasswordSave').click(); });
+      $('remotePort').addEventListener('change', () => {
+        const port = remotePort();
+        $('remotePort').value = port;
+        if ($('remoteEnabled').checked) remoteAction({ action: 'enable', port });
+        else saveSettings({ remotePort: port });
+      });
+      $('remoteLogoutAll').addEventListener('click', async () => {
+        if (await remoteAction({ action: 'logout-all' })) toast('Every remote device was logged out.', 'ok');
+      });
+      $('settingsButton').addEventListener('click', () => remoteAction({ action: 'status' }));
+    }
 
     // ---------------------------------------------------------------- boot
     async function boot() {
@@ -1897,6 +2102,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       $('fadeSeconds').value = ((s.fadeMs || 1000) / 1000).toFixed((s.fadeMs || 1000) % 100 ? 2 : 1);
       for (const [id, key] of [['libraryDir', 'libraryDir'], ['fontPath', 'fontPath'], ['templatePath', 'templatePath'], ['pcoLeaderColumn', 'pcoLeaderColumn'], ['pcoGroups', 'groups']]) $(id).value = s[key] || '';
       refreshPcoStatus(false);
+      if (!REMOTE) remoteAction({ action: 'status' });
       renderTransition();
       renderSegments();
       renderTally();
@@ -1906,6 +2112,74 @@ HTML_PAGE = r"""<!DOCTYPE html>
       selectSwitcher(ip, { probe: !!ip });
     }
     boot();
+  </script>
+</body>
+</html>
+"""
+
+LOGIN_PAGE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ATEM Graphics</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1015; --surface: #151a21; --border: #354152; --text: #e8edf3; --muted: #8b97a7;
+      --accent: #5b8cff; --on-accent: #ffffff; --err: #ff6b6b;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { color-scheme: light; --bg: #f3f5f9; --surface: #ffffff; --border: #cbd3de; --text: #17202b; --muted: #5f6b7b; --accent: #3d6df2; --err: #d63c3c; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--bg); color: var(--text);
+      font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    form { width: min(360px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 24px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; margin-bottom: 4px; }
+    .brand img { width: 30px; height: 30px; border-radius: 8px; }
+    p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+    input { width: 100%; height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; }
+    input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button { width: 100%; height: 44px; margin-top: 14px; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: default; }
+    .error { color: var(--err); font-size: 13px; margin: 10px 0 0; min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <form id="login">
+    <div class="brand"><img src="/favicon.png" alt="" /><span>ATEM Graphics</span></div>
+    <p>Remote control. Enter the password set on the computer running the app.</p>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" autofocus required />
+    <button type="submit" id="submit">Log in</button>
+    <div class="error" id="error" role="alert"></div>
+  </form>
+  <script>
+    const form = document.getElementById('login');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = document.getElementById('submit');
+      const error = document.getElementById('error');
+      button.disabled = true;
+      error.textContent = '';
+      try {
+        const response = await fetch('/api/login', {
+          method: 'POST',
+          headers: { '__API_HEADER_NAME__': '__API_HEADER_VALUE__', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: document.getElementById('password').value }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.ok) { location.reload(); return; }
+        error.textContent = data.error || `Login failed (${response.status})`;
+      } catch (err) {
+        error.textContent = 'Could not reach ATEM Graphics. Is the app still running?';
+      }
+      button.disabled = false;
+      document.getElementById('password').select();
+    });
   </script>
 </body>
 </html>
