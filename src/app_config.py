@@ -47,7 +47,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     'fontPath': '',
     'pcoServiceType': '',
     'pcoLeaderColumn': 'Leader',
-    'groups': 'Choir, Praise Team, Praise/Choir, Joyful Ringers, Bell Choir, Band',
+    'groups': 'Choir, Band',
     # Remote control from other devices on the network (see remote_access.py)
     'remoteEnabled': False,
     'remotePort': 8080,
