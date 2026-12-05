@@ -1519,7 +1519,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
         saveSettings({ theme });  // the desktop window doesn't keep localStorage, so keep it in the config too
       }
     }
-    setTheme(document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'), false);
+    // Dark unless a theme was chosen before (whatever the system's light/dark setting).
+    setTheme(document.documentElement.dataset.theme || 'dark', false);
     const THEMES = ['dark', 'light', 'control'];
     $('themeToggle').addEventListener('click', () => {
       const i = THEMES.indexOf(document.documentElement.dataset.theme);
@@ -2157,14 +2158,18 @@ LOGIN_PAGE = r"""<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ATEM Graphics</title>
   <link rel="icon" type="image/png" href="/favicon.png" />
+  <script>
+    // Dark by default; light if this device picked the light theme in the app before.
+    try { if (localStorage.getItem('atem-cg-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch {}
+  </script>
   <style>
     :root {
       color-scheme: dark;
       --bg: #0d1015; --surface: #151a21; --border: #354152; --text: #e8edf3; --muted: #8b97a7;
       --accent: #5b8cff; --on-accent: #ffffff; --err: #ff6b6b;
     }
-    @media (prefers-color-scheme: light) {
-      :root { color-scheme: light; --bg: #f3f5f9; --surface: #ffffff; --border: #cbd3de; --text: #17202b; --muted: #5f6b7b; --accent: #3d6df2; --err: #d63c3c; }
+    :root[data-theme="light"] {
+      color-scheme: light; --bg: #f3f5f9; --surface: #ffffff; --border: #cbd3de; --text: #17202b; --muted: #5f6b7b; --accent: #3d6df2; --err: #d63c3c;
     }
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--bg); color: var(--text);

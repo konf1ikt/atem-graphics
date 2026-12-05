@@ -217,8 +217,9 @@ made on the switcher's own buttons or in ATEM Software Control show up too.
 | Clear slot | Empties the slot in the media pool, like Clear in ATEM Software Control (click twice to confirm) |
 
 **Settings** (gear icon) has **Keep transparency** (on by default), **Detailed
-logs** for debug output, and the PNG folder. The sun/moon icon switches
-between dark and light themes.
+logs** for debug output, and the PNG folder. The theme button next to it
+cycles through dark (the default), light and a high-contrast control-room
+theme; the app remembers the choice.
 
 **Run diagnostics** (in Settings) tests the selected switcher without
 changing anything on it and saves a text report: model, firmware protocol
