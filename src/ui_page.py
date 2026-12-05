@@ -368,6 +368,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .log-item.ok .icon { color: var(--ok); }
     .log-item.error .icon { color: var(--err); }
     .log-item.info .icon { color: var(--accent); }
+    .log-link { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--accent); font-weight: 600; text-decoration: none; white-space: nowrap; }
+    .log-link:hover { text-decoration: underline; }
+    a.icon-btn { text-decoration: none; }
     .log-item details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 2px; }
     .log-item pre { margin: 6px 0 0; padding: 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
     .busy-bar { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 60; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .2s; }
@@ -802,8 +805,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       setTimeout(() => el.remove(), kind === 'error' ? 6400 : 3600);
     }
 
-    function addLog(kind, text, logs) {
-      state.log.unshift({ time: new Date(), kind, text, logs: logs && logs.length ? logs : null });
+    function addLog(kind, text, logs, link) {
+      state.log.unshift({ time: new Date(), kind, text, logs: logs && logs.length ? logs : null, link: link || null });
       state.log = state.log.slice(0, 200);
       renderLog();
     }
@@ -1100,8 +1103,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       try {
         const data = await api('/api/run', { ...baseRequest(action), ...extra });
         const message = data.result?.message || `Finished ${action}.`;
-        addLog('ok', message, data.logs);
+        const url = data.result?.downloadUrl;
+        // On a remote device the files are saved on the app's computer; fetch them to this one too.
+        const link = REMOTE && url ? { url, label: downloadLabel(data.result) } : null;
+        addLog('ok', message, data.logs, link);
         if (!quiet) toast(message, 'ok');
+        if (link) startDownload(url);
         return data;
       } catch (err) {
         addLog('error', err.message, err.data?.logs);
@@ -1111,6 +1118,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
       } finally {
         setBusy(false);
       }
+    }
+
+    function downloadLabel(result) {
+      const count = (result.items || []).filter(item => item.downloadUrl).length;
+      if (result.reportPath) return 'Download report';
+      return count > 1 ? `Download all ${count} (zip)` : 'Download PNG';
+    }
+    function startDownload(url) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '';
+      a.hidden = true;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
     }
 
     async function runQueue(action) {
@@ -1146,7 +1168,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       state.queue.forEach((q, i) => {
         const r = results[i];
         if (r && r.path === q.path) {
-          q.status = r.status; q.error = r.error || null; q.slot = r.slot; q.pngPath = r.pngPath;
+          q.status = r.status; q.error = r.error || null; q.slot = r.slot; q.pngPath = r.pngPath; q.downloadUrl = r.downloadUrl || null;
         } else if (q.status !== 'done') {
           q.status = 'failed'; q.error = q.error || 'Not processed';
         }
@@ -1384,6 +1406,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               ${q.status === 'queued' ? '' : `<span class="badge ${badgeClass}">${esc(badgeText)}${working && q.progress ? ' ' + Math.round(q.progress) + '%' : ''}</span>`}
             </div>
             <div class="q-actions">
+              ${REMOTE && q.downloadUrl && q.status === 'done' ? `<a class="icon-btn sm" href="${esc(q.downloadUrl)}" download title="Download the PNG to this device">${icon('download')}</a>` : ''}
               ${q.uploaded ? `<button type="button" class="icon-btn sm live" data-act="air" title="Take slot ${slot} to air" ${state.busy ? 'disabled' : ''}>${icon('air')}</button>` : ''}
               <button type="button" class="icon-btn sm" data-act="remove" title="Remove from list" ${state.busy ? 'disabled' : ''}>${icon('x')}</button>
             </div>
@@ -1395,7 +1418,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const staged = state.queue.some(q => q.staged);
       hint.hidden = !n;
       hint.textContent = n > 1 ? 'Files go into consecutive slots in list order.' : '';
-      if (staged && !$('outputDir').value.trim()) hint.textContent += (hint.textContent ? ' ' : '') + 'Exports of dropped files go to your Downloads folder.';
+      if (REMOTE) hint.textContent += (hint.textContent ? ' ' : '') + 'Exported PNGs download to this device.';
+      else if (staged && !$('outputDir').value.trim()) hint.textContent += (hint.textContent ? ' ' : '') + 'Exports of dropped files go to your Downloads folder.';
       renderControls();
     }
 
@@ -1442,7 +1466,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <li class="log-item ${entry.kind}">
           <time>${entry.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
           ${icon(entry.kind === 'ok' ? 'check' : entry.kind === 'error' ? 'alert' : 'info')}
-          <div>${esc(entry.text)}${entry.logs ? `<details><summary>Details (${entry.logs.length} lines)</summary><pre>${esc(entry.logs.join('\n'))}</pre></details>` : ''}</div>
+          <div>${esc(entry.text)}${entry.link ? ` <a class="log-link" href="${esc(entry.link.url)}" download>${icon('download')}${esc(entry.link.label)}</a>` : ''}${entry.logs ? `<details><summary>Details (${entry.logs.length} lines)</summary><pre>${esc(entry.logs.join('\n'))}</pre></details>` : ''}</div>
         </li>`).join('') || `<li class="empty-note" style="padding:12px 0">Nothing yet.</li>`;
     }
 

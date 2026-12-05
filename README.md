@@ -251,8 +251,12 @@ A remote device gets the whole UI. A few things work differently there:
   copy them to the app's computer.
 - The folder and file buttons in Settings (PNG folder, library, font,
   template) browse the app's computer, not the remote device.
-- Exported and downloaded PNGs and diagnostics reports are saved on the app's
-  computer.
+- Exported PNGs, downloaded stills and diagnostics reports download to the
+  remote device as soon as they are ready; several exported PNGs come as one
+  zip. Each graphic in the list also gets a download button, and the activity
+  log keeps a link, for 12 hours or until the app restarts. If **Save PNGs
+  to** is set, the files are also saved in that folder on the app's computer;
+  otherwise the app's computer keeps only a temporary copy.
 - Turning remote control on or off, its password and its port can only be
   changed on the app's computer. **Log out all remote devices** signs every
   device out; setting a new password or restarting the app does too.

@@ -275,3 +275,116 @@ def test_list_dir_reports_a_missing_folder(server_port, tmp_path):
     assert status == 400
     assert "Cannot open" in payload["error"]
     assert payload["roots"]
+
+
+# ------------------------------------------------------------------ downloads
+
+def make_png(path, color):
+    from PIL import Image
+
+    Image.new("RGBA", (1920, 1080), color).save(path)
+    return str(path)
+
+
+def export(port, items, out, headers):
+    body = {"action": "convert", "items": [{"path": path, "slot": i + 1} for i, path in enumerate(items)], "outputDir": str(out)}
+    return request(port, body=body, headers=headers)
+
+
+def get(port, path, token=None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    connection.request("GET", path, headers={"Cookie": token} if token else {})
+    response = connection.getresponse()
+    data = response.read()
+    connection.close()
+    return response.status, response.headers, data
+
+
+def test_remote_export_can_be_downloaded(remote_port, tmp_path):
+    _, _, token = login(remote_port)
+    source = make_png(tmp_path / "Pastor Name.png", (200, 0, 0, 255))
+    status, _, payload = export(remote_port, [source], tmp_path / "out", {**HEADER, "Cookie": token})
+    assert status == 200, payload
+    result = payload["result"]
+    url = result["downloadUrl"]
+    assert url.startswith(ui.DOWNLOAD_PREFIX) and result["items"][0]["downloadUrl"] == url
+
+    status, headers, data = get(remote_port, url, token)
+    assert status == 200
+    assert headers["Content-Type"] == "image/png"
+    assert 'filename="Pastor Name.png"' in headers["Content-Disposition"]
+    assert data == (tmp_path / "out" / "Pastor Name.png").read_bytes()
+
+    # A link is no use without a login.
+    assert get(remote_port, url)[0] == 401
+
+
+def test_remote_batch_export_downloads_as_a_zip(remote_port, tmp_path):
+    import io
+    import zipfile
+
+    _, _, token = login(remote_port)
+    sources = [make_png(tmp_path / "a.png", (255, 0, 0, 255)), make_png(tmp_path / "b.png", (0, 0, 255, 255))]
+    _, _, payload = export(remote_port, sources, tmp_path / "out", {**HEADER, "Cookie": token})
+    result = payload["result"]
+    assert all(item["downloadUrl"] for item in result["items"])
+
+    status, headers, data = get(remote_port, result["downloadUrl"], token)
+    assert status == 200
+    assert headers["Content-Type"] == "application/zip"
+    assert ".zip" in headers["Content-Disposition"]
+    assert sorted(zipfile.ZipFile(io.BytesIO(data)).namelist()) == ["a.png", "b.png"]
+
+
+def test_unknown_download_link_is_not_found(remote_port):
+    _, _, token = login(remote_port)
+    assert get(remote_port, ui.DOWNLOAD_PREFIX + "0" * 64, token)[0] == 404
+
+
+def test_download_of_a_removed_file_is_not_found(remote_port, tmp_path):
+    _, _, token = login(remote_port)
+    source = make_png(tmp_path / "gone.png", (0, 0, 0, 255))
+    _, _, payload = export(remote_port, [source], tmp_path / "out", {**HEADER, "Cookie": token})
+    (tmp_path / "out" / "gone.png").unlink()
+    assert get(remote_port, payload["result"]["downloadUrl"], token)[0] == 404
+
+
+def test_local_exports_get_no_download_links(server_port, tmp_path):
+    source = make_png(tmp_path / "local.png", (0, 255, 0, 255))
+    status, _, payload = export(server_port, [source], tmp_path / "out", HEADER)
+    assert status == 200
+    assert "downloadUrl" not in payload["result"]
+    assert "downloadUrl" not in payload["result"]["items"][0]
+
+
+def test_zip_names_never_collide(tmp_path):
+    import zipfile
+
+    (tmp_path / "one").mkdir()
+    (tmp_path / "two").mkdir()
+    paths = [tmp_path / "one" / "x.png", tmp_path / "two" / "X.png"]
+    for path in paths:
+        path.write_bytes(b"png")
+    target = tmp_path / "out.zip"
+    ui.write_zip(paths, target)
+    assert zipfile.ZipFile(target).namelist() == ["x.png", "X (2).png"]
+
+
+def test_remote_export_of_a_dropped_file_keeps_no_copy_here(remote_port, tmp_path, monkeypatch):
+    # With no PNG folder set, a dropped file's export would go to Downloads;
+    # for a remote device it stays temporary, since the device downloads it.
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    monkeypatch.setattr(ui, "default_export_dir", lambda: downloads)
+    _, _, token = login(remote_port)
+    staged = ui.temporary_folder() / "Dropped.png"
+    make_png(staged, (9, 9, 9, 255))
+    body = {"action": "convert", "items": [{"path": str(staged), "slot": 1}]}
+    status, _, payload = request(remote_port, body=body, headers={**HEADER, "Cookie": token})
+    assert status == 200, payload
+    assert list(downloads.iterdir()) == []
+    assert ui.is_staged(ui.Path(payload["result"]["items"][0]["pngPath"]))
+    assert payload["result"]["message"] == "Exported Dropped.png."
+    assert payload["result"]["items"][0]["pngPath"].endswith("Dropped.png")
+    assert not payload["result"]["items"][0]["pngPath"].endswith(".atem.png")
+    assert get(remote_port, payload["result"]["downloadUrl"], token)[0] == 200

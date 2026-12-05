@@ -18,10 +18,11 @@ import time
 import traceback
 import uuid
 import webbrowser
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from pyatem.protocol import AtemProtocol
 
@@ -169,14 +170,23 @@ def unique_path(path: Path) -> Path:
     return path
 
 
-def png_output_for(source: Path, output_dir: Path | None, exporting: bool) -> Path:
+def temporary_folder() -> Path:
+    """A new folder in staging, removed when the app quits."""
+
+    folder = staging_dir() / uuid.uuid4().hex[:12]
+    folder.mkdir()
+    return folder
+
+
+def png_output_for(source: Path, output_dir: Path | None, exporting: bool, remote: bool = False) -> Path:
     """Where the flattened PNG for ``source`` goes.
 
     An explicit output folder wins. Otherwise the PNG goes next to the source,
     as it always has, except for dropped files (which only exist in the
     staging folder): an upload keeps those in staging, an export puts them in
-    Downloads so the user can find them. Uploading a PNG/JPG never writes
-    beside the original.
+    Downloads so the user can find them, unless a remote device dropped them:
+    that device downloads its export, so this computer keeps no copy.
+    Uploading a PNG/JPG never writes beside the original.
     """
 
     if output_dir is not None:
@@ -184,10 +194,11 @@ def png_output_for(source: Path, output_dir: Path | None, exporting: bool) -> Pa
     elif not exporting and source.suffix.lower() not in {'.psd', '.psb'}:
         # Uploading a PNG/JPG: the converted copy is only needed for the
         # transfer, so keep it out of the user's folder.
-        folder = staging_dir() / uuid.uuid4().hex[:12]
-        folder.mkdir()
+        folder = temporary_folder()
+    elif is_staged(source) and exporting:
+        folder = temporary_folder() if remote else default_export_dir()
     elif is_staged(source):
-        folder = default_export_dir() if exporting else source.parent
+        folder = source.parent
     else:
         folder = source.parent
     target = folder / f'{source.stem}.png'
@@ -385,6 +396,83 @@ def start_remote_at_launch(force: bool = False, port: int | None = None) -> None
 
 
 # --------------------------------------------------------------------------
+# Files a remote device may download: what the app saved for it (exported or
+# downloaded PNGs, diagnostics reports). Each gets an unguessable link that
+# only the page that asked for the file learns, so a link never exposes any
+# other file on this computer.
+
+DOWNLOAD_PREFIX = '/download/'
+DOWNLOAD_SECONDS = 12 * 3600
+MAX_DOWNLOADS = 500
+_DOWNLOADS: dict[str, dict[str, Any]] = {}
+_DOWNLOAD_LOCK = threading.Lock()
+
+
+def register_download(paths: list[Path], name: str) -> str:
+    """A link to one file, or to a zip of several, named ``name`` when saved."""
+
+    token = uuid.uuid4().hex + uuid.uuid4().hex
+    now = time.time()
+    with _DOWNLOAD_LOCK:
+        for key in [key for key, value in _DOWNLOADS.items() if value['expires'] <= now]:
+            del _DOWNLOADS[key]
+        if len(_DOWNLOADS) >= MAX_DOWNLOADS:
+            del _DOWNLOADS[min(_DOWNLOADS, key=lambda key: _DOWNLOADS[key]['expires'])]
+        _DOWNLOADS[token] = {'paths': [Path(path) for path in paths], 'name': name, 'expires': now + DOWNLOAD_SECONDS}
+    return DOWNLOAD_PREFIX + token
+
+
+def lookup_download(token: str) -> dict[str, Any] | None:
+    with _DOWNLOAD_LOCK:
+        entry = _DOWNLOADS.get(token)
+        if entry is None or entry['expires'] <= time.time():
+            return None
+        return entry
+
+
+def attach_downloads(response: dict[str, Any]) -> None:
+    """Add download links to a finished /api/run response (for remote devices)."""
+
+    result = response.get('result')
+    if not isinstance(result, dict):
+        return
+    done = []
+    for entry in result.get('items') or []:
+        if entry.get('status') == 'done' and entry.get('pngPath'):
+            path = Path(entry['pngPath'])
+            entry['downloadUrl'] = register_download([path], path.name)
+            done.append(path)
+    if result.get('action') == 'convert' and done:
+        result['downloadUrl'] = (
+            next(entry['downloadUrl'] for entry in result['items'] if entry.get('downloadUrl')) if len(done) == 1
+            else register_download(done, f'atem-graphics-{time.strftime("%Y%m%d-%H%M%S")}.zip')
+        )
+    for key in ('pngPath', 'reportPath'):
+        if result.get(key):
+            path = Path(result[key])
+            result['downloadUrl'] = register_download([path], path.name)
+
+
+def write_zip(paths: list[Path], target: Any) -> None:
+    """Zip ``paths`` into ``target``; PNGs are already compressed, so store them."""
+
+    used: set[str] = set()
+    with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_STORED) as archive:
+        for path in paths:
+            name, counter = path.name, 2
+            while name.lower() in used:
+                name = f'{path.stem} ({counter}){path.suffix}'
+                counter += 1
+            used.add(name.lower())
+            archive.write(path, name)
+
+
+def content_disposition(name: str) -> str:
+    fallback = ''.join(ch if ch.isascii() and ch.isprintable() and ch not in '"\\' else '_' for ch in name)
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(name)}'
+
+
+# --------------------------------------------------------------------------
 # Thumbnails for the queue, cached by path, size and modification time.
 
 _THUMB_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
@@ -478,6 +566,10 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             body = page.encode('utf-8')
             self._set_headers(200, 'text/html; charset=utf-8', len(body))
             self.wfile.write(body)
+            return
+
+        if self.path.startswith(DOWNLOAD_PREFIX):
+            self._handle_download(self.path[len(DOWNLOAD_PREFIX):])
             return
 
         icon_route = ICON_ROUTES.get(self.path)
@@ -620,6 +712,8 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
 
         try:
             result = self.handle_run(data)
+            if self.is_remote:
+                attach_downloads(result)
             if data.get('action') not in ('convert', 'prepare'):
                 # Give the switcher a moment before the next session. The lock
                 # is released before replying so the page's next request is
@@ -701,6 +795,36 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({**remote_status(), 'error': str(exc)}, 400)
             return
         self._send_json(remote_status())
+
+    def _handle_download(self, token: str) -> None:
+        """Send a file the app saved for a remote device (see register_download)."""
+
+        if not self._logged_in():
+            self.send_error(401, 'Log in first')
+            return
+        entry = lookup_download(token)
+        missing = [path for path in entry['paths'] if not path.is_file()] if entry else []
+        if entry is None or missing:
+            self.send_error(404, 'This download is no longer available' if entry is None else f'File not found: {missing[0].name}')
+            return
+        name = entry['name']
+        try:
+            if len(entry['paths']) == 1 and not name.lower().endswith('.zip'):
+                source: Any = entry['paths'][0].open('rb')
+                kind = {'.png': 'image/png', '.txt': 'text/plain; charset=utf-8'}.get(entry['paths'][0].suffix.lower(),
+                                                                                   'application/octet-stream')
+            else:
+                source = tempfile.TemporaryFile()
+                write_zip(entry['paths'], source)
+                source.seek(0)
+                kind = 'application/zip'
+            with source:
+                size = source.seek(0, io.SEEK_END)
+                source.seek(0)
+                self._set_headers(200, kind, size, [('Content-Disposition', content_disposition(name))])
+                shutil.copyfileobj(source, self.wfile, 1024 * 1024)
+        except OSError as exc:
+            logger.warning('Download of %s failed: %s', name, exc)
 
     def _handle_list_dir(self, data: dict[str, Any]) -> None:
         """Folders and matching files in a folder on this computer (the remote page's file browser)."""
@@ -1146,7 +1270,7 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
                 report, summary = run_diagnostics(ip, UI_BUILD)
                 model = str(summary.get('model') or 'switcher')
                 slug = ''.join(ch if ch.isalnum() else '-' for ch in model).strip('-').lower() or 'switcher'
-                folder = output_dir or default_export_dir()
+                folder = output_dir or self._save_folder()
                 folder.mkdir(parents=True, exist_ok=True)
                 target = unique_path(folder / f'atem-diagnostics-{slug}-{time.strftime("%Y%m%d-%H%M%S")}.txt')
                 target.write_text(report, encoding='utf-8')
@@ -1156,19 +1280,19 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
                         'reportPath': str(target),
                         'report': report,
                         'summary': summary,
-                        'message': f'Diagnostics for {model} saved to {target}.',
+                        'message': f'Diagnostics for {model} {self._saved_where(target)}.',
                     },
                     'logs': report.splitlines(),
                 }
             if action == 'download':
-                folder = output_dir or default_export_dir()
+                folder = output_dir or self._save_folder()
                 target = unique_path(folder / f'atem-still-{still_slot}.png')
                 png_path = download_still(ip, still_slot, target)
                 return {
                     'result': {
                         'action': action,
                         'pngPath': str(png_path),
-                        'message': f'Downloaded still slot {still_slot} to {png_path}.',
+                        'message': f'Downloaded still slot {still_slot} {self._saved_where(png_path, "to")}.',
                     },
                     'logs': log_handler.records,
                 }
@@ -1233,6 +1357,21 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             if switcher is not None:
                 disconnect_atem(switcher)
 
+    def _save_folder(self) -> Path:
+        """Where a still download or report goes when no PNG folder is set.
+
+        A remote device downloads the file itself, so this computer keeps
+        only a temporary copy; here it goes to Downloads.
+        """
+
+        return temporary_folder() if self.is_remote else default_export_dir()
+
+    @staticmethod
+    def _saved_where(path: Path, verb: str = 'saved to') -> str:
+        """"saved to <path>", or "ready to download" for a temporary copy."""
+
+        return 'ready to download' if is_staged(path) else f'{verb} {path}'
+
     @staticmethod
     def _friendly_error(exc: Exception) -> str:
         error = str(exc) or exc.__class__.__name__
@@ -1282,7 +1421,7 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
                 entry: dict[str, Any] = {'path': item['path'], 'name': source.name, 'slot': slot}
                 try:
                     _job_update(index, status='converting', progress=0)
-                    target = png_output_for(source, output_dir, exporting)
+                    target = png_output_for(source, output_dir, exporting, self.is_remote)
                     if exporting:
                         target = unique_path(target)
                     png_path = flatten_psd_to_png(source, output_path=target, keep_alpha=keep_alpha)
@@ -1328,10 +1467,17 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         if exporting:
             folders = sorted({str(Path(entry['pngPath']).parent) for entry in done})
             where = folders[0] if len(folders) == 1 else f'{len(folders)} folders'
-            result['message'] = (
-                f'Exported {done[0]["name"]} to {done[0]["pngPath"]}.' if len(results) == 1 and done
-                else f'Exported {len(done)} of {len(results)} graphics to {where}.'
-            )
+            if done and all(is_staged(Path(entry['pngPath'])) for entry in done):
+                # Only a temporary copy here: the remote device downloads it.
+                result['message'] = (
+                    f'Exported {done[0]["name"]}.' if len(results) == 1
+                    else f'Exported {len(done)} of {len(results)} graphics.'
+                )
+            else:
+                result['message'] = (
+                    f'Exported {done[0]["name"]} to {done[0]["pngPath"]}.' if len(results) == 1 and done
+                    else f'Exported {len(done)} of {len(results)} graphics to {where}.'
+                )
         else:
             slots = [entry['slot'] for entry in done]
             if len(results) == 1 and done:
