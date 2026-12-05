@@ -1,3 +1,15 @@
+## What's new in {{VERSION}}
+
+- **Remote control.** Run the app from a phone, tablet or another computer on the same network. Set a password and turn it on in *Settings → Remote control*, then open the address it shows on the other device. Remote devices get the whole app; graphics you add come from that device, and folders in Settings are browsed on the computer running the app.
+- **Downloads to remote devices.** Exported PNGs, downloaded stills and diagnostics reports download straight to the remote device (several PNGs as one zip), with a download button on each graphic to fetch it again.
+- **Switcher connection status.** The selected switcher's dot turns red within a few seconds of it dropping off the network and green again when it is back, with a note in the activity log. Other saved switchers are re-checked while the switcher list is open.
+- **Dark theme by default**, whatever the computer's light or dark setting. A theme you pick is still remembered.
+- **Readable names on phones.** Graphic names in the list wrap instead of being cut off on narrow screens.
+- **Load plan timings.** The activity log shows how long the library, Planning Center and matching each took, to tell a slow network from a library that had to be read again.
+- **Simpler launcher (running from source).** `./run.sh` now just opens the app; `./run.sh --web` uses the browser. The command-line tool is `src/main.py`.
+
+**Good to know when updating:** the default *Groups to leave out* is now "Choir, Band". If you never changed this setting, check it in *Settings → Planning Center* and type your own list once. On Windows, the firewall asks about ATEM Graphics the first time remote control starts; allow it on private networks only.
+
 ## Download
 
 | System | File | How to install |
