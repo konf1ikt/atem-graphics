@@ -1051,6 +1051,10 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json({'ip': ip, 'online': False, 'model': None})
             return
+        if data.get('quick'):
+            # One handshake packet, as a scan sends: no session on the switcher.
+            self._send_json({'ip': ip, 'online': bool(atem_discovery.find_responding_hosts([address], wait=1.0))})
+            return
         result = atem_discovery.probe_switcher(address)
         result['ip'] = ip
         self._send_json(result)

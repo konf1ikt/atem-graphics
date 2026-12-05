@@ -127,3 +127,37 @@ def test_unfamiliar_topology_counts_are_not_trusted():
 
 def test_local_networks_skip_loopback():
     assert all(not network.network_address.is_loopback for network in atem_discovery.local_networks())
+
+
+def _post_probe(port, body):
+    import http.client
+    import json
+
+    import ui
+
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("POST", "/api/probe", json.dumps(body),
+                       {"Content-Type": "application/json", ui.API_HEADER_NAME: ui.API_HEADER_VALUE})
+    response = connection.getresponse()
+    data = json.loads(response.read())
+    connection.close()
+    return response.status, data
+
+
+def test_quick_probe_only_sends_a_handshake_packet(fake_switcher, server_port, monkeypatch):
+    # The page re-checks saved switchers with this every 20 s; it must not open a session.
+    def no_session(*args, **kwargs):
+        raise AssertionError("a quick probe must not read the switcher's info")
+
+    monkeypatch.setattr(atem_discovery, "read_switcher_info", no_session)
+    assert _post_probe(server_port, {"ip": "127.0.0.1", "quick": True}) == (200, {"ip": "127.0.0.1", "online": True})
+
+
+def test_quick_probe_reports_silence_as_offline(server_port, monkeypatch):
+    silent = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    silent.bind(("127.0.0.1", 0))
+    monkeypatch.setattr(atem_discovery, "ATEM_PORT", silent.getsockname()[1])
+    try:
+        assert _post_probe(server_port, {"ip": "127.0.0.1", "quick": True})[1]["online"] is False
+    finally:
+        silent.close()

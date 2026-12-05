@@ -122,7 +122,13 @@ Click the switcher button in the top bar.
   to rename it, the bin to forget it, and the refresh icon to check that it
   answers. You can also add one by typing its address.
 - The dot next to a switcher shows whether it answered: green online, red not
-  responding.
+  responding. The selected switcher's dot follows the app's live connection
+  to it, so it turns red within a few seconds of the switcher dropping off the
+  network (or not finishing its connection within 8 seconds) and green again
+  when it is back; both are noted in the activity log. While the switcher
+  list is open, the other saved switchers are checked every 20 seconds with a
+  single handshake packet, so the check does not take up one of the
+  switcher's connection places.
 
 Saved switchers, the last switcher used and the other settings are kept in a
 small JSON file (shown under Settings), so they survive restarts and port

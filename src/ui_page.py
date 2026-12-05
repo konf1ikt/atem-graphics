@@ -1228,10 +1228,63 @@ HTML_PAGE = r"""<!DOCTYPE html>
       } finally {
         programBusy = false;
       }
+      if (ip === state.ip) trackLink(ip, state.program.status);
       renderProgram();
     }
     setInterval(pollProgram, 1000);
     document.addEventListener('visibilitychange', pollProgram);
+
+    // ------------------------------------------------- connection watch
+    // The selected switcher's online dot follows the live connection above,
+    // so a switcher that drops off the network (or comes back) shows within a
+    // few seconds, with a note in the activity log.
+    const CONNECTING_GRACE_MS = 8000;
+    const link = { ip: '', connectingSince: 0 };
+    function switcherLabel(ip) { const s = state.switchers.find(x => x.ip === ip); return s ? s.name : ip; }
+    function trackLink(ip, status) {
+      if (link.ip !== ip) Object.assign(link, { ip, connectingSince: 0 });
+      const before = state.probe[ip];
+      let now = before;
+      if (status === 'live') { now = 'online'; link.connectingSince = 0; }
+      else if (status === 'lost' || status === 'unresolved' || status === 'error') now = 'offline';
+      else if (status === 'connecting') {
+        link.connectingSince = link.connectingSince || Date.now();
+        if (Date.now() - link.connectingSince > CONNECTING_GRACE_MS) now = 'offline';
+      }
+      if (now === before) return;
+      state.probe[ip] = now;
+      if (before === 'online' && now === 'offline') {
+        addLog('error', `Lost the connection to ${switcherLabel(ip)}. Retrying…`);
+        toast(`Lost the connection to ${switcherLabel(ip)}`, 'error');
+      } else if (before === 'offline' && now === 'online') {
+        addLog('ok', `${switcherLabel(ip)} is online.`);
+        toast(`${switcherLabel(ip)} is online`, 'ok');
+      }
+      renderSwitchers();
+    }
+
+    // Saved switchers that are not selected: re-check them while the
+    // switcher list is open, with one handshake packet each (no session).
+    const OTHERS_EVERY_MS = 20000;
+    let othersTimer = null;
+    async function checkOtherSwitchers() {
+      for (const s of state.switchers) {
+        if ($('switcherMenu').hidden || document.visibilityState === 'hidden') return;
+        if (s.ip === state.ip || state.busy) continue;
+        try {
+          const data = await api('/api/probe', { ip: s.ip, quick: true });
+          if (state.probe[s.ip] !== 'checking') state.probe[s.ip] = data.online ? 'online' : 'offline';
+        } catch {}
+        renderSwitchers();
+      }
+    }
+    function watchOtherSwitchers(open) {
+      clearInterval(othersTimer);
+      othersTimer = null;
+      if (!open) return;
+      checkOtherSwitchers();
+      othersTimer = setInterval(checkOtherSwitchers, OTHERS_EVERY_MS);
+    }
 
     function selectedKeyer() {
       const p = state.program;
@@ -1489,10 +1542,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const width = pop.offsetWidth;
       pop.style.top = `${rect.bottom + 8}px`;
       pop.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
+      if (id === 'switcherMenu') watchOtherSwitchers(true);
     }
     function closePopovers(except) {
       for (const [pop, anchor] of [['switcherMenu', 'switcherChip'], ['settingsMenu', 'settingsButton']]) {
         if (pop === except) continue;
+        if (pop === 'switcherMenu' && !$(pop).hidden) watchOtherSwitchers(false);
         $(pop).hidden = true;
         $(anchor).setAttribute('aria-expanded', 'false');
       }
