@@ -161,7 +161,7 @@ lower third for each person in its **Leader** column.
 Set it up once in **Settings**:
 
 1. **Library folder:** the folder of lower-third PSDs. Each PSD is indexed by
-   the name inside it (file names like `SAM.psd` or `MORGAN B.psd` are not
+   the name inside it (file names like `RIO.psd` or `QUINN T.psd` are not
    enough), and the index is cached, so only new or changed files are read
    again.
 2. **Font:** the font file the lower thirds use (for example

@@ -1,8 +1,8 @@
 """The lower-third library: index, leader matching and new graphics.
 
 The library is a folder of name graphics (PSD, plus PNGs this app creates).
-File names are not reliable ("SAM.psd" holds "SAM OKAFOR", "MORGAN B.psd"
-holds "MORGAN BLAKE"), so each PSD is indexed by the text in its text layer.
+File names are not reliable ("RIO.psd" holds "RIO OKAFOR", "QUINN T.psd"
+holds "QUINN TALBOT"), so each PSD is indexed by the text in its text layer.
 Reading a PSD takes a moment, so results are cached per file (by size and
 modification time) and only new or changed files are read again.
 
