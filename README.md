@@ -72,7 +72,7 @@ sudo pacman -S qt6-wayland xcb-util-cursor
 ```
 
 To add ATEM Graphics, with its icon, to your application menu (per-user, no
-sudo; the entry launches `./run.sh desktop` from this folder):
+sudo; the entry launches `./run.sh` from this folder):
 
 ```bash
 ./scripts/install-linux-menu.sh            # install
@@ -81,23 +81,23 @@ sudo; the entry launches `./run.sh desktop` from this folder):
 
 ## Running it
 
-Use the launcher for every mode:
-
 ```bash
-./run.sh web --port 8000        # browser UI
-./run.sh desktop --port 8000    # same UI in a native window
-./run.sh cli --ip 192.168.1.240 --psd lower-third.psd --still-slot 1 --upload
+./run.sh                 # the app in its own window (the browser if no window can open)
+./run.sh --web           # the app in your web browser
+./run.sh --remote        # also allow remote control (see below)
+./run.sh --help          # all options
 ```
 
-Run `./run.sh` with no arguments (or double-click it) to pick a mode from a
-menu. You can also start the UI directly:
+`./run.sh` takes the same options as the packaged Linux app. You can also
+start the UI server directly:
 
 ```bash
 .venv/bin/python src/ui.py                # browser, http://127.0.0.1:8000
 .venv/bin/python src/ui.py --desktop      # native window
 .venv/bin/python src/ui.py --no-browser   # do not open a browser tab
-.venv/bin/python src/ui.py --remote       # also allow remote control (see below)
 ```
+
+The command-line tool is `src/main.py`; see [Command line](#command-line).
 
 If the chosen port is busy, the UI tries the next nine ports and prints the
 address it ended up on.
@@ -232,7 +232,7 @@ changing anything on it and saves a text report: model, firmware protocol
 version, video mode, how many DSKs, media players and still slots it reports,
 connection timings, and what is on air. Attach it when reporting a problem
 with a switcher model. From the command line:
-`./run.sh cli --ip 192.168.1.240 --diagnose`.
+`.venv/bin/python src/main.py --ip 192.168.1.240 --diagnose`.
 
 ### Artwork size
 
@@ -472,7 +472,7 @@ tests/                   pytest suite
 assets/icon/             app icon: .ico for Windows, PNGs for everything else
 patches/, scripts/       pyatem MSVC patch, its verification script, icon generator,
                          and the Linux menu-entry installer
-run.sh                   unified launcher (web, desktop, cli)
+run.sh                   launcher: sets up .venv, then opens the app
 build-windows.bat        Windows build script (scripts/build-linux.sh for Linux)
 ```
 

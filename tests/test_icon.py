@@ -148,7 +148,7 @@ def test_linux_menu_entry_installs_and_removes(tmp_path):
     subprocess.run(["bash", str(installer)], check=True, env=env, capture_output=True)
 
     entry = (tmp_path / "applications" / "atem-graphics.desktop").read_text()
-    assert f'Exec="{REPO_ROOT}/run.sh" desktop' in entry
+    assert f'Exec="{REPO_ROOT}/run.sh"\n' in entry
     assert "Icon=atem-graphics" in entry
     for size in ("256x256", "512x512"):
         assert (tmp_path / "icons" / "hicolor" / size / "apps" / "atem-graphics.png").is_file()

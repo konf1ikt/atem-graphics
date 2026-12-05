@@ -5,7 +5,7 @@
 #   ./scripts/install-linux-menu.sh --remove   uninstall
 #
 # Installs per-user files only (under ~/.local/share), so no sudo is needed.
-# The menu entry launches ./run.sh desktop from this repository, so keep the
+# The menu entry launches ./run.sh from this repository, so keep the
 # repository where it is, or run this script again after moving it.
 set -euo pipefail
 
@@ -45,7 +45,7 @@ cat > "$DESKTOP_FILE" <<EOF
 Type=Application
 Name=ATEM Graphics
 Comment=Convert PSD lower-thirds and put them on air through an ATEM switcher
-Exec="$REPO_DIR/run.sh" desktop
+Exec="$REPO_DIR/run.sh"
 Icon=atem-graphics
 Terminal=false
 Categories=AudioVideo;Video;
