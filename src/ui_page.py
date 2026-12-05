@@ -266,6 +266,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .badge.done { background: var(--ok-soft); color: var(--ok); }
     .badge.failed { background: var(--err-soft); color: var(--err); }
     .q-actions { display: flex; gap: 2px; }
+    /* Phones: the name gets the full width (up to two lines); slot, status and buttons move below it. */
+    @media (max-width: 560px) {
+      .q-item { grid-template-columns: 64px minmax(0, 1fr) auto; grid-template-areas: "thumb main main" "thumb side actions"; row-gap: 6px; align-items: start; }
+      .q-item > .thumb { grid-area: thumb; align-self: center; }
+      .q-main { grid-area: main; }
+      .q-side { grid-area: side; flex-wrap: wrap; }
+      .q-actions { grid-area: actions; align-self: center; }
+      .q-name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+    }
     .q-progress { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width .3s; }
     .queue-foot { display: flex; align-items: flex-end; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); flex-wrap: wrap; }
     .queue-foot .start { width: 140px; }
