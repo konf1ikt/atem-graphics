@@ -288,6 +288,10 @@ def test_create_draws_saves_indexes_and_remembers(service_setup, monkeypatch, tm
     rows = {row["leader"]: row for row in request(port, "/api/service", {})[1]["leaders"]}
     assert rows["Newcomer Person"]["status"] == "chosen"
 
+    # An earlier PNG is not replaced.
+    _, again = request(port, "/api/l3/create", {"lines": ["NEWCOMER PERSON"]})
+    assert again["entry"]["file"] == "generated/NEWCOMER PERSON (2).png"
+
 
 @pytest.mark.parametrize("path", ["/api/service", "/api/library", "/api/leader-choice", "/api/l3/create", "/api/pco/credentials"])
 def test_service_endpoints_are_protected(server_port, path):

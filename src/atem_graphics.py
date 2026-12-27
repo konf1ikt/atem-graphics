@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import logging
 from multiprocessing import connection
+import queue
+import struct
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Optional, Tuple
 
 from PIL import Image, ImageOps
 
@@ -427,7 +430,7 @@ def upload_still(
                     )
                 if not started:
                     start_upload()
-                connection.loop()
+                _pump(connection)
                 now = time.monotonic()
                 if now - last_status_log >= 30:
                     logger.debug(
@@ -524,7 +527,7 @@ def download_still(ip: str, still_slot: int, output_path: Path, timeout: int = 9
         while downloaded is None and error is None:
             if time.monotonic() >= deadline:
                 raise TimeoutError("Timed out waiting for ATEM media download")
-            connection.loop()
+            _pump(connection)
         if error:
             raise RuntimeError(error)
     finally:
@@ -536,6 +539,84 @@ def download_still(ip: str, still_slot: int, output_path: Path, timeout: int = 9
     output_path.parent.mkdir(parents=True, exist_ok=True)
     Image.frombytes("RGBA", mode.get_resolution(), rgba).save(output_path, "PNG")
     return output_path
+
+
+def download_stills(
+    ip: str,
+    still_slots: list[int],
+    on_still: Callable[[int, str, Image.Image], None],
+    should_stop: Callable[[], bool] = lambda: False,
+    connect_timeout: float = 20,
+    still_timeout: float = 30,
+    attempt_timeout: float = 2,
+) -> None:
+    """Download several stills over one connection.
+
+    ``on_still(slot, hash, image)`` is called for each used slot, with the hash
+    the switcher reports for it. Gives up early once ``should_stop()`` is true.
+    """
+
+    try:
+        from pyatem import media
+        from pyatem.protocol import AtemProtocol
+    except ImportError as exc:
+        raise RuntimeError("Media transfer requires pyatem. Run: pip install -r requirements.txt") from exc
+
+    ready = False
+    received: dict[int, bytes] = {}
+
+    def on_connected(*_args: object) -> None:
+        nonlocal ready
+        ready = True
+
+    def on_download(store: int, index: int, data: bytes) -> None:
+        if store == 0:
+            received[index] = data
+
+    def open_connection() -> "AtemProtocol":
+        opened = AtemProtocol(ip)
+        opened.on("connected", on_connected)
+        opened.on("download-done", on_download)
+        opened.connect()
+        return opened
+
+    connection = open_connection()
+    try:
+        # pyatem asks only once, and a switcher that is full refuses. Places
+        # free up within seconds, so keep asking with a new connection.
+        deadline = time.monotonic() + connect_timeout
+        next_attempt = time.monotonic() + attempt_timeout
+        while not ready:
+            if should_stop():
+                return
+            now = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError("The switcher did not accept a connection; it may have no free connection places")
+            if now >= next_attempt and not getattr(connection, "connected", False):
+                _close_pyatem_connection(connection)
+                connection = open_connection()
+                next_attempt = time.monotonic() + attempt_timeout
+            _pump(connection)
+
+        size = connection.mixerstate["video-mode"].get_resolution()
+        for slot in still_slots:
+            index = slot - 1
+            info = connection.mixerstate.get("mediaplayer-file-info", {}).get(index)
+            if info is None or not info.is_used:
+                continue
+            still_hash = bytes(info.hash).hex()
+            connection.download(0, index)
+            deadline = time.monotonic() + still_timeout
+            while index not in received:
+                if should_stop():
+                    return
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out downloading still slot {slot}")
+                _pump(connection)
+            rgba = media.atem_to_rgb(received.pop(index), *size)
+            on_still(slot, still_hash, Image.frombytes("RGBA", size, rgba))
+    finally:
+        _close_pyatem_connection(connection)
 
 
 def _clear_still_command(index: int):
@@ -615,7 +696,7 @@ def clear_still_slot(ip: str, still_slot: int, timeout: int = 15) -> None:
                     "The switcher did not confirm the cleared still slot"
                     if sent else "Timed out connecting to the ATEM to clear the still slot"
                 )
-            connection.loop()
+            _pump(connection)
         if error:
             raise RuntimeError(error)
     finally:
@@ -643,6 +724,80 @@ def blank_still_slot(ip: str, still_slot: int, timeout: int = 90) -> None:
     )
 
 
+class _NoPacket(Exception):
+    """Nothing arrived from the switcher for a moment."""
+
+
+def _pump(connection: "AtemProtocol", wait: float = 0.5) -> None:
+    """Handle the next packet, waiting at most ``wait`` seconds for one.
+
+    pyatem's own loop() waits forever, so a switcher that refuses the
+    connection ("fully booked") or goes quiet would never reach the caller's
+    timeout.
+    """
+
+    transport = getattr(connection, "transport", None)
+    packets = getattr(transport, "thread_recv_queue", None)
+    if packets is not None and not getattr(transport, "atemcg_bounded", False):
+        def receive():
+            # pyatem handles keep-alives without returning, so the limit covers
+            # the whole loop() call. Checked before taking a packet: none is lost.
+            left = transport.atemcg_deadline - time.monotonic()
+            try:
+                if left <= 0:
+                    raise queue.Empty
+                return packets.get(timeout=left)
+            except queue.Empty:
+                raise _NoPacket from None
+
+        transport._receive_packet = receive
+        transport.atemcg_bounded = True
+    if packets is not None:
+        transport.atemcg_deadline = time.monotonic() + wait
+    try:
+        connection.loop()
+    except _NoPacket:
+        pass
+
+
+def _end_udp_session(transport: object) -> None:
+    """Sign off from the switcher and stop pyatem's network thread.
+
+    pyatem cannot close a network connection: its thread would keep answering
+    the switcher, which then keeps the connection place taken until the app
+    quits.
+    """
+
+    sock = getattr(transport, "sock", None)
+    thread = getattr(transport, "thread", None)
+    outgoing = getattr(transport, "thread_queue", None)
+    if sock is None or thread is None or outgoing is None:
+        return
+
+    def stop_thread(_packet: object) -> None:
+        raise OSError("connection closed")  # pyatem's thread ends on an OSError
+
+    # The thread reports that error; it is expected here.
+    transport.log = logging.getLogger("atemcg.closed")
+    transport.log.disabled = True
+    transport._send_packet_low = stop_thread
+    if thread.is_alive():
+        outgoing.put(None)
+        thread.join(timeout=1)
+    session = getattr(transport, "session_id", None)
+    try:
+        if session is not None:
+            # SYN packet with code 4: "disconnect".
+            header = struct.pack(">HHH2xHH", (2 << 11) | 20, session, 0, 0, 0)
+            sock.sendto(header + bytes([4, 0, 0, 0, 0, 0, 0, 0]), (transport.ip, transport.port))
+    except OSError:
+        pass
+    if not thread.is_alive():
+        for closing in (sock, getattr(outgoing, "_putsocket", None), getattr(outgoing, "_getsocket", None)):
+            if closing is not None:
+                closing.close()
+
+
 def _close_pyatem_connection(connection: "AtemProtocol") -> None:
     try:
         from pyatem.command import LockCommand
@@ -652,7 +807,7 @@ def _close_pyatem_connection(connection: "AtemProtocol") -> None:
             deadline = time.monotonic() + 1.0
             while time.monotonic() < deadline:
                 try:
-                    connection.loop()
+                    _pump(connection)
                 except Exception:
                     break
     except Exception:
@@ -661,6 +816,7 @@ def _close_pyatem_connection(connection: "AtemProtocol") -> None:
         transport = getattr(connection, 'transport', None)
         if transport is None:
             return
+        _end_udp_session(transport)
 
         close_method = getattr(transport, 'close', None)
         if callable(close_method):
@@ -751,8 +907,71 @@ def start_switcher(ip: str, log_level: int = logging.INFO) -> PyATEMMax.ATEMMax:
                     pass
 
         vidm_handler["callback"] = on_video_mode
+
+    # Which keyers and media players exist: the switcher sends one DskS / MPCE
+    # record for each (first byte: zero-based index), while PyATEMMax's own
+    # state always has room for the most any model could have.
+    switcher.atemcg_dsk_indexes = set()
+    switcher.atemcg_player_indexes = set()
+    for record, indexes in (("DskS", switcher.atemcg_dsk_indexes), ("MPCE", switcher.atemcg_player_indexes)):
+        handler = getattr(switcher, "_cmdHandlers", {}).get(record)
+        if handler is None:
+            continue
+
+        def on_unit(command: str, original=handler["callback"], indexes=indexes) -> None:
+            try:
+                original(command)
+            finally:
+                try:
+                    indexes.add(switcher._inBuf.getU8(0))
+                except Exception:
+                    pass
+
+        handler["callback"] = on_unit
+
+    # The hash of the still in each slot (zero-based), which PyATEMMax drops:
+    # it tells when a slot's contents changed. MPfe: u8 type (0 = still), pad,
+    # u16 index, u8 used, 16-byte hash.
+    switcher.atemcg_still_hashes = {}
+    file_handler = getattr(switcher, "_cmdHandlers", {}).get("MPfe")
+    if file_handler is not None:
+        original_file = file_handler["callback"]
+
+        def on_still_file(command: str) -> None:
+            try:
+                original_file(command)
+            finally:
+                try:
+                    record = switcher._inBuf
+                    if record.getU8(0) == 0:
+                        digest = bytes(record.getU8(5 + i) for i in range(16)) if record.getU8(4) & 1 else b""
+                        switcher.atemcg_still_hashes[record.getU8(3)] = digest.hex() if any(digest) else None
+                except Exception:
+                    pass
+
+        file_handler["callback"] = on_still_file
     switcher.atemcg_init_complete = init_complete
     switcher.atemcg_ready_via = None
+
+    # Work for the connection's own thread, see run_on_connection().
+    jobs: queue.Queue = queue.Queue()
+    switcher.atemcg_jobs = jobs
+    original_loop = getattr(switcher, "_runLoop", None)
+    if original_loop is not None:
+        def run_loop(*args: object) -> bool:
+            while True:
+                try:
+                    future, work = jobs.get_nowait()
+                except queue.Empty:
+                    return original_loop(*args)
+                if not future.set_running_or_notify_cancel():
+                    continue  # given up on: must not go on air late
+                try:
+                    future.set_result(work())
+                except Exception as exc:
+                    future.set_exception(exc)
+
+        switcher._runLoop = run_loop
 
     # The switcher answers "fully booked" while too many sessions are open, and
     # closed sessions keep their place for a few seconds (an ATEM Mini Pro
@@ -762,6 +981,25 @@ def start_switcher(ip: str, log_level: int = logging.INFO) -> PyATEMMax.ATEMMax:
     # still reliably means the connection is lost.
     switcher.connect(ip, connTimeout=1)
     return switcher
+
+
+def run_on_connection(switcher: PyATEMMax.ATEMMax, work: Callable[[], object], timeout: float = 1.0) -> object:
+    """Run ``work`` on the connection's network thread and return its result.
+
+    PyATEMMax builds commands and its automatic replies to the switcher in one
+    shared buffer. On a connection that stays open, a command sent from another
+    thread could be overwritten half way; between two packets it cannot. Work
+    that has not started within ``timeout`` seconds is dropped, never run late.
+    """
+
+    future: Future = Future()
+    switcher.atemcg_jobs.put((future, work))
+    try:
+        return future.result(timeout)
+    except TimeoutError:
+        if future.cancel():
+            raise TimeoutError("The connection to the switcher is not responding") from None
+        return future.result(timeout)
 
 
 def connect_atem(
@@ -880,19 +1118,23 @@ def read_program_state(
 ) -> dict[str, object]:
     """What each downstream keyer and media player is showing, with still names.
 
-    Returns {'stills': [{slot, used, name}], 'mediaPlayers': [{index, type,
+    Returns {'stills': [{slot, used, name, hash}], 'mediaPlayers': [{index, type,
     slot, name}], 'dsks': [{index, onAir, fill, mediaPlayer, slot, name}]}.
     Slots and indexes are one-based. ``name`` is None for an empty slot:
     PyATEMMax keeps a cleared slot's old name and only drops its used flag.
     """
 
     still_count = getattr(switcher.mediaPlayer, "stillBanks", 0) or 0
+    hashes = getattr(switcher, "atemcg_still_hashes", {})
     stills: list[dict[str, object]] = []
     for index in range(still_count):
         try:
             still = switcher.mediaPlayer.stillFile[index]
             used = bool(still.isUsed)
-            stills.append({"slot": index + 1, "used": used, "name": still.fileName if used else None})
+            stills.append({
+                "slot": index + 1, "used": used, "name": still.fileName if used else None,
+                "hash": hashes.get(index) if used else None,
+            })
         except Exception:
             break
 

@@ -30,6 +30,7 @@ import app_config
 import atem_discovery
 import atem_monitor
 import l3_library
+import still_previews
 import pco
 import remote_access
 from atem_diagnostics import run_diagnostics
@@ -43,6 +44,7 @@ from atem_graphics import (
     fade_frames,
     flatten_psd_to_png,
     put_media_player_on_dsk,
+    run_on_connection,
     select_still_for_media_player,
     switcher_fps,
     take_dsk_off_air,
@@ -254,6 +256,98 @@ def _job_finish() -> None:
 def job_snapshot() -> dict[str, Any]:
     with JOB_LOCK:
         return json.loads(json.dumps(JOB))
+
+
+# --------------------------------------------------------------------------
+# Going on and off air.
+
+AIR_LOCK = threading.Lock()
+AIR_CONFIRM_SECONDS = 1.5
+
+
+def set_on_air(switcher: Any, on: bool, data: dict[str, Any], still_slot: int, media_player: int, dsk: int) -> str:
+    """Put a still on air through a DSK, or take the DSK off; returns what was done."""
+
+    # A fade runs the DSK's auto transition over the chosen time;
+    # otherwise the keyer cuts on or off air.
+    fade = None
+    how = ''
+    if data.get('transition') == 'fade':
+        try:
+            seconds = min(max(float(data.get('fadeMs') or 1000), 100), 10000) / 1000
+        except (TypeError, ValueError):
+            seconds = 1.0
+        fps = switcher_fps(switcher)
+        fade = fade_frames(seconds, fps)
+        how = f' (fade, {fade / fps:.2g} s = {fade} frames at {fps:g} fps)'
+    was_on_air = bool(switcher.downstreamKeyer[dsk - 1].onAir) if 1 <= dsk <= 4 else False
+
+    if on:
+        select_still_for_media_player(switcher, media_player, still_slot)
+        put_media_player_on_dsk(switcher, media_player, dsk, on_air=True, fade=fade)
+        if was_on_air:
+            return f'DSK {dsk} was already on air; it now shows still {still_slot} from media player {media_player}.'
+        return f'Still {still_slot} is on air through media player {media_player} and DSK {dsk}{how}.'
+    take_dsk_off_air(switcher, dsk, fade=fade)
+    return f'DSK {dsk} is off air{how}.' if was_on_air else f'DSK {dsk} was already off air.'
+
+
+def air(data: dict[str, Any]) -> dict[str, Any]:
+    """The Program panel's on-air button.
+
+    'toggle' goes by what the switcher says at this moment, not by what the
+    page last saw; 'switch' puts another still on a DSK that is on air. Uses
+    the open live connection when there is one: nothing to connect, and it
+    works on a switcher with no free connection places.
+    """
+
+    ip = str(data.get('ip') or '').strip()
+    mode = data.get('mode')
+    if not ip or not app_config.valid_address(ip):
+        raise ValueError('Enter a valid IP address or hostname')
+    if mode not in ('toggle', 'switch'):
+        raise ValueError('Unknown mode')
+    try:
+        still_slot, media_player, dsk = (int(data.get(key) or 0) for key in ('stillSlot', 'mediaPlayer', 'dsk'))
+    except (TypeError, ValueError):
+        raise ValueError('Still slot, media player, and DSK must be whole numbers') from None
+    if still_slot < 1 or not 1 <= media_player <= 4 or not 1 <= dsk <= 4:
+        raise ValueError('Still slot, media player or DSK is out of range')
+
+    try:
+        address = socket.gethostbyname(ip)
+    except OSError:
+        address = ip
+    switcher = atem_monitor.live_switcher(address)
+    own = switcher is None
+    if own:
+        switcher = connect_atem(address, timeout=5, log_level=logging.ERROR)
+    try:
+        def on_air() -> bool:
+            return bool(switcher.downstreamKeyer[dsk - 1].onAir)
+
+        def fading() -> bool:
+            return bool(getattr(switcher.downstreamKeyer[dsk - 1], 'inTransition', False))
+
+        def act() -> tuple[bool | None, str]:
+            if fading():
+                return None, f'DSK {dsk} is still fading.'
+            on = mode == 'switch' or not on_air()
+            return on, set_on_air(switcher, on, data, still_slot, media_player, dsk)
+
+        on, message = run_on_connection(switcher, act)
+        if on is not None:
+            player = f'mediaPlayer{media_player}'
+            deadline = time.monotonic() + AIR_CONFIRM_SECONDS
+            while not ((fading() or on_air() == on)
+                       and (not on or switcher.mediaPlayer.source[player].stillIndex == still_slot - 1)):
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f'The switcher did not confirm that DSK {dsk} went {"on" if on else "off"} air. Check program.')
+                time.sleep(0.01)
+        return {'done': on is not None, 'on': on, 'message': message}
+    finally:
+        if own:
+            disconnect_atem(switcher)
 
 
 class UploadProgressFilter(logging.Filter):
@@ -691,6 +785,8 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             '/api/thumbnail': self._handle_thumbnail,
             '/api/progress': lambda _data: self._send_json(job_snapshot()),
             '/api/program-state': self._handle_program_state,
+            '/api/air': self._handle_air,
+            '/api/still-previews': self._handle_still_previews,
             '/api/pco/credentials': self._handle_pco_credentials,
             '/api/pco/status': self._handle_pco_status,
             '/api/service': self._handle_service,
@@ -727,6 +823,11 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            # Actions on the media pool must wait until the preview download
+            # has let go of it; going on or off air must not be held up.
+            action = data.get('action')
+            if action not in ('convert', 'prepare'):
+                still_previews.pause(wait=0 if action in ('load', 'unload') else 5)
             result = self.handle_run(data)
             if self.is_remote:
                 attach_downloads(result)
@@ -736,6 +837,7 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
                 # not refused as overlapping.
                 time.sleep(RUN_REQUEST_COOLDOWN_SECONDS)
         finally:
+            still_previews.resume()
             RUN_REQUEST_LOCK.release()
         self._send_json(result, 200 if 'error' not in result else 400)
 
@@ -1066,6 +1168,38 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         result['ip'] = ip
         self._send_json(result)
 
+    def _handle_air(self, data: dict[str, Any]) -> None:
+        # Its own lock, not the one for uploads: a graphic can be taken off
+        # air while an upload is running.
+        if not AIR_LOCK.acquire(blocking=False):
+            self._send_json({'done': False, 'on': None, 'message': 'Still busy with the last press.'})
+            return
+        try:
+            result = air(data)
+        except ValueError as exc:
+            self._send_json({'error': str(exc)}, 400)
+        except Exception as exc:
+            logger.warning('On-air action failed: %s', exc)
+            self._send_json({'error': self._friendly_error(exc)}, 502)
+        else:
+            self._send_json(result)
+        finally:
+            AIR_LOCK.release()
+
+    def _handle_still_previews(self, data: dict[str, Any]) -> None:
+        ip = str(data.get('ip') or '').strip()
+        if not ip or not app_config.valid_address(ip):
+            self._send_json({'error': 'Enter a valid IP address or hostname'}, 400)
+            return
+        try:
+            wanted = [(int(item['slot']), str(item['hash'])) for item in data.get('slots') or []]
+        except (KeyError, TypeError, ValueError):
+            wanted = [(0, '')]
+        if any(slot < 1 or not still_previews.HASH_PATTERN.match(still_hash) for slot, still_hash in wanted):
+            self._send_json({'error': 'Each slot needs a number and a hash'}, 400)
+            return
+        self._send_json(still_previews.previews(ip, wanted))
+
     def _handle_probe(self, data: dict[str, Any]) -> None:
         ip = str(data.get('ip') or '').strip()
         if not ip or not app_config.valid_address(ip):
@@ -1137,9 +1271,11 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         suggested = str(data.get('suggestedPath') or '')
         title = str(data.get('title') or '')[:120]
         if kind == 'files':
-            # "Add files" opens where the user last picked files from.
-            last_dir = app_config.load_config()['settings'].get('lastFileDir', '')
-            suggested = last_dir if last_dir and Path(last_dir).is_dir() else ''
+            # "Add files" opens the lower-third library; without one, where the
+            # user last picked files from.
+            settings = app_config.load_config()['settings']
+            folders = (Path(settings[key]).expanduser() for key in ('libraryDir', 'lastFileDir') if settings.get(key))
+            suggested = next((str(folder) for folder in folders if folder.is_dir()), '')
         result = self._browse_path(kind, suggested, title)
         if kind == 'files' and result.get('paths'):
             try:
@@ -1357,30 +1493,7 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
             }
             state = describe_switcher(switcher)
 
-            # A fade runs the DSK's auto transition over the chosen time;
-            # otherwise the keyer cuts on or off air.
-            fade = None
-            how = ''
-            if data.get('transition') == 'fade':
-                try:
-                    seconds = min(max(float(data.get('fadeMs') or 1000), 100), 10000) / 1000
-                except (TypeError, ValueError):
-                    seconds = 1.0
-                fps = switcher_fps(switcher)
-                fade = fade_frames(seconds, fps)
-                how = f' (fade, {fade / fps:.2g} s = {fade} frames at {fps:g} fps)'
-            was_on_air = bool(switcher.downstreamKeyer[dsk - 1].onAir) if 1 <= dsk <= 4 else False
-
-            if action == 'load':
-                select_still_for_media_player(switcher, media_player, still_slot)
-                put_media_player_on_dsk(switcher, media_player, dsk, on_air=True, fade=fade)
-                if was_on_air:
-                    message = f'DSK {dsk} was already on air; it now shows still {still_slot} from media player {media_player}.'
-                else:
-                    message = f'Still {still_slot} is on air through media player {media_player} and DSK {dsk}{how}.'
-            else:
-                take_dsk_off_air(switcher, dsk, fade=fade)
-                message = f'DSK {dsk} is off air{how}.' if was_on_air else f'DSK {dsk} was already off air.'
+            message = set_on_air(switcher, action == 'load', data, still_slot, media_player, dsk)
 
             return {
                 'result': {

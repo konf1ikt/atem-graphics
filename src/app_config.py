@@ -41,6 +41,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     'theme': '',
     'transition': 'cut',
     'fadeMs': 1000,
+    # Key that takes the graphic on and off air, e.g. 'F9' or 'Ctrl+KeyG' ('': none)
+    'airHotkey': '',
     # Lower-third library and Planning Center
     'libraryDir': '',
     'templatePath': '',

@@ -194,6 +194,29 @@ def test_add_files_picker_reopens_in_the_last_folder(server_port, tmp_path, monk
     assert data["settings"]["lastFileDir"] == str(first)
 
 
+def test_add_files_picker_opens_the_library(server_port, tmp_path, monkeypatch):
+    library, elsewhere = tmp_path / "library", tmp_path / "elsewhere"
+    library.mkdir()
+    elsewhere.mkdir()
+    calls = []
+
+    def fake_browse(self, kind, suggested_path="", title=""):
+        calls.append(suggested_path)
+        return {"paths": [str(elsewhere / "a.psd")]}
+
+    monkeypatch.setattr(ui.UiHTTPRequestHandler, "_browse_path", fake_browse)
+    request(server_port, "/api/config", {"update": {"settings": {"libraryDir": str(library)}}})
+
+    request(server_port, "/api/browse-file", {"kind": "files"})
+    request(server_port, "/api/browse-file", {"kind": "files"})
+    assert calls == [str(library), str(library)]
+
+    # A library that is gone (an unplugged drive): the last used folder.
+    library.rmdir()
+    request(server_port, "/api/browse-file", {"kind": "files"})
+    assert calls[-1] == str(elsewhere)
+
+
 def test_program_state_endpoint_returns_the_monitor_snapshot(server_port, monkeypatch):
     import atem_monitor
 

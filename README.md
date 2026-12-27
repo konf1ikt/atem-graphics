@@ -202,7 +202,8 @@ once, in service order, with the items they lead:
 **Change** searches the library. **Create** on a leader's row suggests text in the library's
 style ("Lindqvist family" → "The LINDQVIST FAMILY") with a live preview; it is
 drawn from the template with the bar and green line sized to the name, at
-1920×1080, and saved as a PNG in the library's `generated` folder. **Split**
+1920×1080, and saved as a PNG in the library's `generated` folder (**Add files** opens the
+library, so it is one folder down). **Split**
 turns a cell like "Robin Hale, Theo & Mara and kids" into one row per
 person. **Add to Graphics** puts the ticked lower thirds into the Graphics list
 in service order, ready to upload to consecutive still slots.
@@ -225,16 +226,26 @@ made on the switcher's own buttons or in ATEM Software Control show up too.
 | --- | --- |
 | Still slot | The media-pool slot to work with (1-based) |
 | Media player, Downstream keyer | Which media player and DSK to use; only the ones the switcher has are offered |
-| Take to air | Selects the still on the media player and puts the DSK on air |
+| Take to air / Take off air | One button for both, like the DSK's own button on the switcher. Off air, it selects the still on the media player and puts the DSK on air; on air (red), it takes the DSK off and leaves the still in the media pool. It goes by the switcher's real state when you press it, and is ignored while a fade is running |
+| Switch to slot | While a graphic is on air: replaces it with the selected slot |
 | Transition: Cut / Fade | Cut switches the DSK instantly. Fade mixes it on or off over the time you set (in seconds; the app converts it to frames for the switcher's video mode). A fade changes the DSK's rate setting on the switcher, as setting it in ATEM Software Control would |
-| Off air | Takes the DSK off air; the still stays in the media pool |
 | Download | Saves the still as `atem-still-<slot>.png` in the PNG folder (Downloads by default) |
 | Clear slot | Empties the slot in the media pool, like Clear in ATEM Software Control (click twice to confirm) |
 
+### Still slots
+
+The **Still slots** panel shows a small preview and the name of what is in
+every slot, and marks a slot that is on air. Click one, or move with the arrow
+keys, to make it the slot the Program panel works with; nothing changes on the switcher until you use a
+button there. The app downloads each still once, in the background, and keeps
+the small preview in `still-previews` in its settings folder.
+
 **Settings** (gear icon) has **Keep transparency** (on by default), **Detailed
-logs** for debug output, and the PNG folder. The theme button next to it
-cycles through dark (the default), light and a high-contrast control-room
-theme; the app remembers the choice.
+logs** for debug output, the PNG folder, and **On/off air key**: a key that does
+the same as the Take to air button while the app's window is in front.
+
+The theme button next to it opens a menu: dark (the default), light, or a high-contrast control-room theme.
+The app remembers the choice.
 
 **Run diagnostics** (in Settings) tests the selected switcher without
 changing anything on it and saves a text report: model, firmware protocol
@@ -473,6 +484,7 @@ src/remote_access.py     remote control: password, logins and the network listen
 src/pco.py               Planning Center plans and their leaders
 src/l3_library.py        lower-third library index, matching and new graphics
 src/lower_third.py       draws a lower third from a template PSD
+src/still_previews.py    small previews of the stills in the switcher's media pool
 src/atem_graphics.py     PSD conversion and switcher control
 src/windows_app.py       entry point for the frozen Windows app
 src/app_main.py          entry point for the packaged Linux app

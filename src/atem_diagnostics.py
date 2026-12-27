@@ -21,6 +21,7 @@ from typing import Callable
 import atem_discovery
 from atem_graphics import (
     _close_pyatem_connection,
+    _pump,
     connect_atem,
     disconnect_atem,
     read_program_state,
@@ -161,7 +162,7 @@ def run_diagnostics(ip: str, app_build: str = '') -> tuple[str, dict[str, object
         connection.connect()
         try:
             while not ready['done'] and time.monotonic() - started < 10:
-                connection.loop()
+                _pump(connection)
             elapsed = time.monotonic() - started
             if not ready['done']:
                 out.append('Did not finish connecting within 10 s.')

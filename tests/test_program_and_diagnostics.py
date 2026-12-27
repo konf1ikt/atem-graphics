@@ -84,6 +84,37 @@ def test_monitor_reports_live_state_and_stops(monkeypatch):
     atem_monitor.stop_all()
 
 
+def test_counts_come_from_the_live_connection_when_the_probe_is_refused():
+    switcher = fake_pyatemmax_switcher()
+    switcher.atemModel = "ATEM Television Studio HD"
+    switcher.atemcg_dsk_indexes, switcher.atemcg_player_indexes = {0, 1}, {0, 1}
+    monitor = atem_monitor.SwitcherMonitor.__new__(atem_monitor.SwitcherMonitor)
+    # A "fully booked" switcher answers the handshake without saying anything.
+    monitor.counts = {"model": None, "dsks": None, "mediaPlayers": None, "stillSlots": None}
+    monitor.ip, monitor.switcher, monitor._lock = "192.0.2.13", switcher, threading.Lock()
+
+    state = monitor.snapshot()
+
+    assert state["counts"] == {"dsks": 2, "mediaPlayers": 2, "stillSlots": 3}
+    assert state["model"] == "ATEM Television Studio HD"
+    assert len(state["dsks"]) == len(state["mediaPlayers"]) == 2
+
+
+def test_start_switcher_records_which_keyers_and_players_exist(monkeypatch):
+    monkeypatch.setattr(atem_graphics.PyATEMMax.ATEMMax, "connect", lambda *a, **k: None)
+    switcher = atem_graphics.start_switcher("192.0.2.14")
+    for record in ("DskS", "MPCE"):
+        for index in (0, 1):
+            monkeypatch.setattr(switcher._inBuf, "getU8", lambda offset, index=index: index if offset == 0 else 0)
+            try:
+                switcher._cmdHandlers[record]["callback"](record)
+            except Exception:
+                pass  # no real packet behind it; only the index matters here
+
+    assert switcher.atemcg_dsk_indexes == {0, 1}
+    assert switcher.atemcg_player_indexes == {0, 1}
+
+
 def test_stale_connection_is_reported_as_lost(monkeypatch):
     switcher = fake_pyatemmax_switcher()
     switcher._lastContact = time.time() - 10

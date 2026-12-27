@@ -293,6 +293,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .queue-foot .grow { flex: 1; }
     .queue-hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
 
+    /* ---------- Still slots ---------- */
+    .slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
+    .slot-tile {
+      scroll-margin: 90px 0 70px;  /* clear of the top bar and the activity bar */
+      position: relative; display: grid; gap: 6px; padding: 6px; min-width: 0; text-align: left; cursor: pointer; color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); transition: border-color .15s, background .15s;
+    }
+    .slot-tile:hover { border-color: var(--border-strong); background: var(--surface-3); }
+    .slot-tile[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+    .slot-tile .thumb { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+    .slot-tile.empty .thumb { background: none; border: 1px dashed var(--border-strong); }
+    .slot-cap { display: flex; gap: 6px; min-width: 0; font-size: 12px; }
+    .slot-cap b { font-variant-numeric: tabular-nums; }
+    .slot-cap span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .slot-tile.empty .slot-cap span { color: var(--muted); }
+    .slot-live { position: absolute; top: 10px; left: 10px; padding: 2px 6px; border-radius: 5px; background: var(--live); color: #fff; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+
     /* ---------- Air card ---------- */
     .air-card { position: sticky; top: 86px; }
     .air-grid { display: grid; gap: 14px; }
@@ -308,7 +325,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .tally { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
     .tally .dot.live { background: var(--live); box-shadow: 0 0 0 3px var(--live-soft); animation: pulse 1.4s ease-in-out infinite; }
     .tally.is-live { color: var(--live); }
-    .air-buttons { display: grid; grid-template-columns: 1.4fr 1fr; gap: 8px; }
+    .air-buttons { display: grid; gap: 8px; }
+    .air-buttons kbd { margin-left: 4px; padding: 1px 6px; border-radius: 5px; background: rgba(0, 0, 0, .22); font: 600 11px/1.5 inherit; font-family: inherit; }
+    .hotkey-row { display: flex; gap: 8px; }
+    .hotkey-row #hotkeySet { flex: 1; }
+    .hotkey-row #hotkeySet.recording { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     .transition-row { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 8px; align-items: center; }
     .fade-time { display: flex; align-items: center; height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-2); transition: opacity .15s; }
     .fade-time:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -328,6 +349,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
       animation: pop .14s ease-out;
     }
     .popover[hidden] { display: none; }
+    .popover.menu { width: 190px; padding: 6px; }
+    .menu-item {
+      display: flex; align-items: center; gap: 10px; width: 100%; height: 38px; padding: 0 10px; border: 0; border-radius: 8px;
+      background: transparent; color: var(--text); text-align: left; cursor: pointer;
+    }
+    .menu-item:hover, .menu-item:focus-visible { background: var(--surface-3); }
+    .menu-item span { flex: 1; }
+    .menu-item .check { visibility: hidden; color: var(--accent); }
+    .menu-item[aria-checked="true"] .check { visibility: visible; }
     @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
     .pop-section { padding: 14px 16px; }
     .pop-section + .pop-section { border-top: 1px solid var(--border); }
@@ -490,7 +520,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <svg class="icon sm"><use href="#i-chevron"/></svg>
     </button>
     <button type="button" class="icon-btn" id="settingsButton" title="Settings" aria-haspopup="dialog" aria-expanded="false"><svg class="icon"><use href="#i-gear"/></svg></button>
-    <button type="button" class="icon-btn" id="themeToggle" title="Switch theme (dark / light / control room)"><svg class="icon"><use id="themeIcon" href="#i-sun"/></svg></button>
+    <button type="button" class="icon-btn" id="themeButton" title="Theme" aria-label="Theme" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use id="themeIcon" href="#i-moon"/></svg></button>
   </header>
 
   <main>
@@ -565,6 +595,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="queue-hint" id="queueHint" hidden></div>
       </div>
     </section>
+    <section class="card" aria-labelledby="slotsTitle">
+      <div class="card-head">
+        <h2 id="slotsTitle">Still slots</h2>
+        <span class="count tabnum" id="slotsCount" hidden></span>
+      </div>
+      <div class="card-body">
+        <div class="svc-note" id="slotsNote"></div>
+        <div class="slot-grid" id="slotGrid" role="group" aria-label="Still slots"></div>
+        <div class="queue-hint" id="slotsHint" hidden></div>
+      </div>
+    </section>
     </div>
 
     <aside class="card air-card" aria-labelledby="airTitle">
@@ -611,8 +652,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
           </div>
         </div>
         <div class="air-buttons">
-          <button type="button" class="btn live" id="airButton"><svg class="icon sm"><use href="#i-air"/></svg><span id="airLabel">Take to air</span></button>
-          <button type="button" class="btn" id="offButton"><svg class="icon sm"><use href="#i-stop"/></svg><span id="offLabel">Off air</span></button>
+          <button type="button" class="btn primary" id="airButton"><svg class="icon sm"><use id="airIcon" href="#i-air"/></svg><span id="airLabel">Take to air</span><kbd id="airKey" hidden></kbd></button>
+          <button type="button" class="btn" id="switchButton" disabled title="Replace the graphic that is on air with the selected slot"><svg class="icon sm"><use href="#i-refresh"/></svg><span id="switchLabel">Switch slot</span></button>
         </div>
         <div class="divider"></div>
         <div>
@@ -650,12 +691,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Theme menu -->
+  <div class="popover menu" id="themeMenu" role="menu" aria-label="Theme" hidden>
+    <button type="button" class="menu-item" role="menuitemradio" data-theme-choice="dark"><svg class="icon sm"><use href="#i-moon"/></svg><span>Dark</span><svg class="icon sm check"><use href="#i-check"/></svg></button>
+    <button type="button" class="menu-item" role="menuitemradio" data-theme-choice="light"><svg class="icon sm"><use href="#i-sun"/></svg><span>Light</span><svg class="icon sm check"><use href="#i-check"/></svg></button>
+    <button type="button" class="menu-item" role="menuitemradio" data-theme-choice="control"><svg class="icon sm"><use href="#i-terminal"/></svg><span>Control room</span><svg class="icon sm check"><use href="#i-check"/></svg></button>
+  </div>
+
   <!-- Settings popover -->
   <div class="popover" id="settingsMenu" role="dialog" aria-label="Settings" hidden>
     <div class="pop-section">
       <div class="pop-title"><span>Settings</span></div>
       <label class="switch"><span>Keep transparency<small>Upload graphics with their alpha channel as the key.</small></span><input type="checkbox" id="keepAlpha" checked /></label>
       <label class="switch"><span>Detailed logs<small>Include debug output in the activity log.</small></span><input type="checkbox" id="debugLogs" /></label>
+    </div>
+    <div class="pop-section">
+      <span class="label">On/off air key</span>
+      <div class="hotkey-row">
+        <button type="button" class="btn" id="hotkeySet">Set a key</button>
+        <button type="button" class="btn ghost" id="hotkeyClear" hidden>Clear</button>
+      </div>
+      <p class="fine" style="margin:8px 0 0">Does the same as the Take to air button while this window is in front. Ignored while you type in a field, unless it is a function key such as F9.</p>
     </div>
     <div class="pop-section">
       <label class="label" for="outputDir">Save PNGs to</label>
@@ -683,7 +739,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <input class="field" id="templatePath" placeholder="A name lower third from the library (automatic)" />
         <button type="button" class="btn" id="templateBrowse" title="Choose template PSD"><svg class="icon sm"><use href="#i-file"/></svg></button>
       </div>
-      <p class="fine" style="margin:8px 0 0">New lower thirds copy the template's bar, line, logo and text style, and are saved as PNGs in the library's "generated" folder.</p>
+      <p class="fine" style="margin:8px 0 0">New lower thirds copy the template's bar, line, logo and text style, and are saved as PNGs in the library's "generated" folder. Add files opens the library.</p>
     </div>
     <div class="pop-section">
       <div class="pop-title"><span>Planning Center</span><span id="pcoStatus" class="badge muted">Not set up</span></div>
@@ -1120,8 +1176,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
       $('transitionSeg').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.transition === 'fade') === fade)));
       $('fadeTime').classList.toggle('off', !fade);
       $('fadeSeconds').disabled = !fade;
-      $('airLabel').textContent = fade ? 'Fade to air' : 'Take to air';
-      $('offLabel').textContent = fade ? 'Fade off' : 'Off air';
+      renderAir();
+    }
+    // One button for on and off, like the DSK's own on the switcher. The
+    // server decides which by asking the switcher, so a label that is a moment
+    // behind never makes it do the wrong thing twice.
+    function renderAir() {
+      const keyer = selectedKeyer(), on = !!(keyer && keyer.onAir);
+      const fade = state.settings.transition === 'fade';
+      const slot = intValue('stillSlot');
+      $('airButton').classList.toggle('live', on);
+      $('airButton').classList.toggle('primary', !on);
+      $('airIcon').setAttribute('href', on ? '#i-stop' : '#i-air');
+      $('airLabel').textContent = keyer && keyer.inTransition ? 'Fading…' : on ? (fade ? 'Fade off air' : 'Take off air') : (fade ? 'Fade to air' : 'Take to air');
+      const canSwitch = on && !keyer.inTransition && !(keyer.slot === slot && keyer.mediaPlayer === (state.settings.mediaPlayer || 1));
+      $('switchButton').disabled = !canSwitch;
+      $('switchLabel').textContent = canSwitch ? `Switch to slot ${slot}` : 'Switch slot';
+      const key = hotkeyLabel(state.settings.airHotkey);
+      $('airKey').hidden = !key;
+      $('airKey').textContent = key;
     }
 
     function requireSwitcher() {
@@ -1215,14 +1288,75 @@ HTML_PAGE = r"""<!DOCTYPE html>
     async function takeToAir(slot) {
       if (!requireSwitcher()) return;
       if (slot) { $('stillSlot').value = slot; saveSettings({ stillSlot: slot }); }
-      const data = await run('load', {}, { quiet: true });
-      if (data && !data.failed) toast(data.result.message, 'ok');
+      return air('switch');
+    }
+    // Works during uploads too: it does not go through run() and its lock.
+    let airBusy = false;
+    async function air(mode) {
+      if (airBusy || !requireSwitcher()) return;
+      airBusy = true;
+      const ip = state.ip;
+      try {
+        const data = await api('/api/air', {
+          ip, mode, stillSlot: intValue('stillSlot'), mediaPlayer: state.settings.mediaPlayer || 1, dsk: state.settings.dsk || 1,
+          transition: state.settings.transition === 'fade' ? 'fade' : 'cut', fadeMs: fadeMs(),
+        });
+        if (data.done) {
+          addLog('ok', data.message);
+          // Show it now rather than at the next poll.
+          const keyer = ip === state.ip && selectedKeyer();
+          if (keyer) { keyer.onAir = data.on; renderProgram(); }
+        }
+        toast(data.message, data.done ? 'ok' : 'info');
+      } catch (err) {
+        addLog('error', err.message);
+        toast(err.message, 'error');
+      } finally {
+        airBusy = false;
+      }
       pollProgram();
     }
-    async function takeOffAir() {
-      if (!requireSwitcher()) return;
-      await run('unload');
-      pollProgram();
+
+    // ------------------------------------------------------------- hotkey
+    // Stored as modifiers plus the physical key, e.g. "Ctrl+KeyG" or "F9".
+    function hotkeyOf(event) {
+      if (!event.code || /^(Control|Alt|Shift|Meta|OS)/.test(event.code)) return '';
+      return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta', event.code].filter(Boolean).join('+');
+    }
+    function hotkeyLabel(hotkey) {
+      return (hotkey || '').replace(/Key(?=[A-Z]$)|Digit(?=\d$)/, '').replace(/Numpad(?=.)/, 'Num ');
+    }
+    let recordingHotkey = false;
+    function recordHotkey(on) {
+      recordingHotkey = on;
+      $('hotkeySet').classList.toggle('recording', on);
+      renderHotkey();
+    }
+    function renderHotkey() {
+      const label = hotkeyLabel(state.settings.airHotkey);
+      $('hotkeySet').textContent = recordingHotkey ? 'Press a key… (Esc cancels)' : label || 'Set a key';
+      $('hotkeyClear').hidden = !label;
+      renderAir();
+    }
+    function onHotkeyDown(event) {
+      const hotkey = hotkeyOf(event);
+      if (recordingHotkey) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.code === 'Escape') { recordHotkey(false); return; }
+        if (!hotkey) return;  // only a modifier so far
+        if (/(^|\+)(Tab|Enter|NumpadEnter)$/.test(hotkey)) { toast('Tab and Enter are needed for moving around; choose another key.', 'info'); return; }
+        saveSettings({ airHotkey: hotkey });
+        recordHotkey(false);
+        return;
+      }
+      if (!hotkey || hotkey !== state.settings.airHotkey) return;
+      // Typing a name must not put anything on air; function keys type nothing.
+      const typing = event.target.closest?.('input:not([type=checkbox]), textarea, select, [contenteditable]');
+      if ((typing && !/^F\d+$/.test(event.code)) || event.isComposing || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) air('toggle');
     }
 
     async function runDiagnostics() {
@@ -1253,8 +1387,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
       } finally {
         programBusy = false;
       }
-      if (ip === state.ip) trackLink(ip, state.program.status);
+      if (ip === state.ip) {
+        trackLink(ip, state.program.status);
+        // The probe is refused when the switcher has no free session, so the
+        // live connection also says how many players and keyers there are.
+        const counts = state.program.counts, caps = state.caps[ip] || {};
+        if (counts && ['mediaPlayers', 'dsks', 'stillSlots'].some(k => counts[k] && counts[k] !== caps[k])) {
+          rememberCaps({ ip, ...caps, ...Object.fromEntries(Object.entries(counts).filter(([, n]) => n)) });
+        }
+      }
       renderProgram();
+      loadPreviews();
     }
     setInterval(pollProgram, 1000);
     document.addEventListener('visibilitychange', pollProgram);
@@ -1362,6 +1505,89 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const still = p && p.live && p.stills ? p.stills[slot - 1] : null;
       $('slotHint').textContent = still ? (still.used ? `Slot ${slot}: ${still.name}` : `Slot ${slot} is empty`) : '';
       $('slotHint').title = $('slotHint').textContent;
+      renderAir();
+      renderSlots();
+    }
+
+    // ------------------------------------------------------- still slots
+    // What is in each slot. Clicking one makes it the slot the Program panel
+    // works with; nothing changes on the switcher.
+    const slotPreviews = { byHash: {}, busy: false, next: 0, error: '', drawn: '' };
+    function renderSlots() {
+      const p = state.program;
+      const stills = state.ip && p && p.live && p.stills ? p.stills : [];
+      const onAir = new Set(stills.length ? p.dsks.filter(k => k.onAir && k.slot).map(k => k.slot) : []);
+      $('slotsNote').hidden = !!stills.length;
+      $('slotsNote').textContent = !state.ip ? 'Choose a switcher to see what is in its still slots.'
+        : p && p.live ? 'This switcher reports no still slots.' : 'Waiting for the switcher…';
+      $('slotsCount').hidden = !stills.length;
+      $('slotsCount').textContent = `${stills.filter(s => s.used).length} of ${stills.length} in use`;
+      $('slotsHint').hidden = !stills.length || !slotPreviews.error;
+      $('slotsHint').textContent = slotPreviews.error ? `Some slotPreviews could not be loaded; trying again shortly. ${slotPreviews.error}` : '';
+
+      // Polled every second: rebuild the tiles only when something changed.
+      const drawn = JSON.stringify(stills.map(s => [s.slot, s.used, s.name, s.hash, s.hash in slotPreviews.byHash, onAir.has(s.slot)]));
+      const grid = $('slotGrid');
+      if (drawn !== slotPreviews.drawn) {
+        slotPreviews.drawn = drawn;
+        const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.slot : null;
+        grid.innerHTML = stills.map(s => {
+          const url = s.hash && slotPreviews.byHash[s.hash];
+          const name = s.used ? s.name || 'Untitled' : 'Empty';
+          const label = `Slot ${s.slot}: ${name}${onAir.has(s.slot) ? ', on air' : ''}`;
+          return `<button type="button" class="slot-tile ${s.used ? '' : 'empty'}" data-slot="${s.slot}" title="${esc(label)}" aria-label="${esc(label)}">
+            <span class="thumb ${s.used && s.hash && !url ? 'loading' : ''}">${url ? `<img src="${url}" alt="" />` : s.used && !s.hash ? icon('image') : ''}</span>
+            <span class="slot-cap"><b>${s.slot}</b><span>${esc(name)}</span></span>
+            ${onAir.has(s.slot) ? '<span class="slot-live">On air</span>' : ''}
+          </button>`;
+        }).join('');
+        if (focused) grid.querySelector(`[data-slot="${focused}"]`)?.focus();
+      }
+      const selected = String(intValue('stillSlot'));
+      for (const tile of grid.children) tile.setAttribute('aria-pressed', String(tile.dataset.slot === selected));
+    }
+    // Arrow keys move the selection from anywhere on the page, so a slot can be
+    // picked and taken to air (with the hotkey) without the mouse. Fields,
+    // menus and dialogs keep their own arrow keys.
+    function onSlotArrow(event) {
+      const direction = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[event.key];
+      if (!direction || event.defaultPrevented || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      if (event.target.closest?.('input:not([type=checkbox]), textarea, select, [contenteditable]')) return;
+      if (document.querySelector('dialog[open], .popover:not([hidden])')) return;
+      const tiles = [...$('slotGrid').children];
+      if (!tiles.length) return;
+      event.preventDefault();
+      const columns = tiles.filter(tile => tile.offsetTop === tiles[0].offsetTop).length;
+      const from = tiles.findIndex(tile => tile.dataset.slot === String(intValue('stillSlot')));
+      const to = from < 0 ? 0 : from + { left: -1, right: 1, up: -columns, down: columns }[direction];
+      if (!tiles[to]) return;
+      const hadFocus = $('slotGrid').contains(document.activeElement);
+      selectSlot(tiles[to].dataset.slot);
+      if (hadFocus) tiles[to].focus({ preventScroll: true });
+      tiles[to].scrollIntoView({ block: 'nearest' });
+    }
+    function selectSlot(slot) {
+      $('stillSlot').value = slot;
+      $('stillSlot').dispatchEvent(new Event('change'));
+    }
+    async function loadPreviews() {
+      const p = state.program, ip = state.ip;
+      if (slotPreviews.busy || state.busy || Date.now() < slotPreviews.next || !p || !p.live || p.ip !== ip) return;
+      const slots = (p.stills || []).filter(s => s.used && s.hash && !(s.hash in slotPreviews.byHash)).map(s => ({ slot: s.slot, hash: s.hash }));
+      if (!slots.length) { slotPreviews.error = ''; return; }
+      slotPreviews.busy = true;
+      try {
+        const data = await api('/api/still-previews', { ip, slots });
+        Object.assign(slotPreviews.byHash, data.previews);
+        slotPreviews.error = data.error || '';
+        slotPreviews.next = Date.now() + (data.error ? 3000 : 0);
+      } catch (err) {
+        slotPreviews.error = err.message;
+        slotPreviews.next = Date.now() + 10000;
+      } finally {
+        slotPreviews.busy = false;
+      }
+      renderSlots();
     }
 
     let clearArmTimer = null;
@@ -1515,7 +1741,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       $('uploadButton').disabled = state.busy || !state.queue.length;
       $('exportButton').disabled = state.busy || !state.queue.length;
       $('clearQueue').disabled = state.busy;
-      ['airButton', 'offButton', 'downloadButton', 'clearSlotButton'].forEach(id => $(id).disabled = state.busy);
+      ['downloadButton', 'clearSlotButton'].forEach(id => $(id).disabled = state.busy);
       $('uploadButton').title = noIp ? 'Choose a switcher first' : '';
       document.querySelectorAll('.q-actions button').forEach(b => b.disabled = state.busy);
     }
@@ -1570,7 +1796,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       if (id === 'switcherMenu') watchOtherSwitchers(true);
     }
     function closePopovers(except) {
-      for (const [pop, anchor] of [['switcherMenu', 'switcherChip'], ['settingsMenu', 'settingsButton']]) {
+      for (const [pop, anchor] of [['switcherMenu', 'switcherChip'], ['settingsMenu', 'settingsButton'], ['themeMenu', 'themeButton']]) {
         if (pop === except) continue;
         if (pop === 'switcherMenu' && !$(pop).hidden) watchOtherSwitchers(false);
         $(pop).hidden = true;
@@ -1585,7 +1811,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     $('switcherChip').addEventListener('click', () => togglePopover('switcherMenu', $('switcherChip')));
     $('settingsButton').addEventListener('click', () => togglePopover('settingsMenu', $('settingsButton')));
     document.addEventListener('mousedown', event => {
-      if (event.target.closest('.popover, .path-dialog, #switcherChip, #settingsButton')) return;
+      if (event.target.closest('.popover, .path-dialog, #switcherChip, #settingsButton, #themeButton')) return;
       closePopovers();
     });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') closePopovers(); });
@@ -1593,7 +1819,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     function setTheme(theme, save = true) {
       document.documentElement.dataset.theme = theme;
-      $('themeIcon').setAttribute('href', { dark: '#i-sun', light: '#i-terminal', control: '#i-moon' }[theme]);
+      $('themeIcon').setAttribute('href', { dark: '#i-moon', light: '#i-sun', control: '#i-terminal' }[theme]);
+      for (const item of $('themeMenu').children) item.setAttribute('aria-checked', String(item.dataset.themeChoice === theme));
       if (save) {
         try { localStorage.setItem('atem-cg-theme', theme); } catch {}
         saveSettings({ theme });  // the desktop window doesn't keep localStorage, so keep it in the config too
@@ -1602,9 +1829,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
     // Dark unless a theme was chosen before (whatever the system's light/dark setting).
     setTheme(document.documentElement.dataset.theme || 'dark', false);
     const THEMES = ['dark', 'light', 'control'];
-    $('themeToggle').addEventListener('click', () => {
-      const i = THEMES.indexOf(document.documentElement.dataset.theme);
-      setTheme(THEMES[(i + 1) % THEMES.length]);
+    $('themeButton').addEventListener('click', () => {
+      togglePopover('themeMenu', $('themeButton'));
+      if (!$('themeMenu').hidden) $('themeMenu').querySelector('[aria-checked="true"]')?.focus();
+    });
+    $('themeMenu').addEventListener('click', event => {
+      const item = event.target.closest('[data-theme-choice]');
+      if (!item) return;
+      setTheme(item.dataset.themeChoice);
+      closePopovers();
+      $('themeButton').focus();
+    });
+    $('themeMenu').addEventListener('keydown', event => {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (event.key === 'Escape') $('themeButton').focus();
+      if (!step) return;
+      event.preventDefault();
+      const items = [...$('themeMenu').children];
+      items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
     });
 
     function handleSwitcherList(event) {
@@ -1686,6 +1928,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     $('startSlot').addEventListener('change', () => { $('startSlot').value = intValue('startSlot'); saveSettings({ startSlot: intValue('startSlot') }); renderQueue(); });
     $('stillSlot').addEventListener('change', () => { $('stillSlot').value = intValue('stillSlot'); saveSettings({ stillSlot: intValue('stillSlot') }); disarmClear(); renderSlotHint(); });
     $('stillSlot').addEventListener('input', renderSlotHint);
+    $('slotGrid').addEventListener('click', event => {
+      const tile = event.target.closest('[data-slot]');
+      if (tile) selectSlot(tile.dataset.slot);
+    });
+    document.addEventListener('keydown', onSlotArrow);
     $('diagnoseButton').addEventListener('click', runDiagnostics);
     $('transitionSeg').addEventListener('click', event => {
       const button = event.target.closest('button');
@@ -1707,8 +1954,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
         renderProgram();
       });
     }
-    $('airButton').addEventListener('click', () => takeToAir());
-    $('offButton').addEventListener('click', takeOffAir);
+    $('airButton').addEventListener('click', () => air('toggle'));
+    $('switchButton').addEventListener('click', () => air('switch'));
+    document.addEventListener('keydown', onHotkeyDown, true);
+    // A focused button is clicked when Space comes up; the hotkey already acted.
+    document.addEventListener('keyup', event => {
+      if (event.code === 'Space' && event.target.closest?.('button') && hotkeyOf(event) === state.settings.airHotkey) event.preventDefault();
+    }, true);
+    $('hotkeySet').addEventListener('click', () => recordHotkey(!recordingHotkey));
+    $('hotkeySet').addEventListener('blur', () => { if (recordingHotkey) recordHotkey(false); });
+    $('hotkeyClear').addEventListener('click', () => { saveSettings({ airHotkey: '' }); recordHotkey(false); });
     $('downloadButton').addEventListener('click', () => { if (requireSwitcher()) run('download'); });
     $('clearSlotButton').addEventListener('click', clearSlot);
 
@@ -2283,6 +2538,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       for (const [id, key] of [['libraryDir', 'libraryDir'], ['fontPath', 'fontPath'], ['templatePath', 'templatePath'], ['pcoLeaderColumn', 'pcoLeaderColumn'], ['pcoGroups', 'groups']]) $(id).value = s[key] || '';
       refreshPcoStatus(true);
       if (!REMOTE) remoteAction({ action: 'status' });
+      renderHotkey();
       renderTransition();
       renderSegments();
       renderTally();

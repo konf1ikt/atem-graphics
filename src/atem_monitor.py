@@ -41,6 +41,8 @@ class SwitcherMonitor:
     def _start(self) -> None:
         # The capabilities are read once, with a short handshake of their own,
         # because PyATEMMax's topology parsing does not fit current firmware.
+        # A switcher with no free session refuses it; _known_counts() then
+        # uses what the live connection received.
         info = atem_discovery.read_switcher_info(self.ip) or {}
         switcher = start_switcher(self.ip, logging.CRITICAL)
         with self._lock:
@@ -50,6 +52,30 @@ class SwitcherMonitor:
             else:
                 self.switcher = switcher
         logger.info('Watching %s for the Program panel', self.ip)
+
+    @staticmethod
+    def _known_counts(counts: dict[str, object], switcher) -> dict[str, object]:
+        """Keyer, media player and still slot counts; None for any not known yet."""
+
+        def seen(name: str) -> int | None:
+            indexes = getattr(switcher, name, None)
+            return max(indexes) + 1 if indexes else None
+
+        return {
+            'dsks': seen('atemcg_dsk_indexes') or counts.get('dsks'),
+            'mediaPlayers': seen('atemcg_player_indexes') or counts.get('mediaPlayers'),
+            'stillSlots': getattr(switcher.mediaPlayer, 'stillBanks', 0) or counts.get('stillSlots'),
+        }
+
+    def live_switcher(self):
+        """The open connection, or None while it is connecting or lost."""
+
+        with self._lock:
+            switcher = self.switcher
+        if switcher is None or not (switcher.atemcg_init_complete.is_set() or switcher.connected):
+            return None
+        last_contact = getattr(switcher, '_lastContact', 0) or 0
+        return switcher if time.time() - last_contact <= STALE_SECONDS else None
 
     def snapshot(self) -> dict[str, object]:
         self.last_poll = time.monotonic()
@@ -69,10 +95,13 @@ class SwitcherMonitor:
 
         result['status'] = 'live'
         result['live'] = True
+        known = self._known_counts(counts, switcher)
+        result['counts'] = known
+        result['model'] = result['model'] or getattr(switcher, 'atemModel', None) or None
         result.update(read_program_state(
             switcher,
-            dsk_count=int(counts.get('dsks') or 4),
-            player_count=int(counts.get('mediaPlayers') or 4),
+            dsk_count=int(known['dsks'] or 4),
+            player_count=int(known['mediaPlayers'] or 4),
         ))
         return result
 
@@ -124,6 +153,14 @@ def program_state(ip: str) -> dict[str, object]:
     for old in stopping:
         old.stop()
     return monitor.snapshot()
+
+
+def live_switcher(ip: str):
+    """The Program panel's open connection to ``ip``, or None if there is none right now."""
+
+    with _REGISTRY_LOCK:
+        monitor = _MONITORS.get(ip)
+    return monitor.live_switcher() if monitor is not None else None
 
 
 def stop_all() -> None:
