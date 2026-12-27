@@ -295,6 +295,22 @@ def library_entries(refresh: bool = False) -> list[dict[str, Any]]:
     return l3_library.build_index(Path(folder_text), cache)
 
 
+def combined_plan_summary(pairs: list[tuple[dict[str, str], dict[str, Any]]]) -> dict[str, Any]:
+    """One plan summary for the page; several plans read as "Sunday 9:00 + Sunday 11:00"."""
+
+    summaries = [pco.plan_summary(plan, service_type) for service_type, plan in pairs]
+    if len(summaries) == 1:
+        return summaries[0]
+    first = summaries[0]
+    return {
+        **first,
+        'id': None,
+        'title': '',
+        'series': '',
+        'serviceType': ' + '.join(summary['serviceType'] for summary in summaries),
+    }
+
+
 def _entry_summary(entry: dict[str, Any]) -> dict[str, Any]:
     return {key: entry.get(key) for key in ('file', 'path', 'text', 'lines', 'generated')}
 
@@ -921,19 +937,27 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         index = dict(l3_library.LAST_INDEX_STATS)
         library_seconds = time.monotonic() - started
         pco_started = time.monotonic()
+        # The page sends the service type picked in the Service card; it is
+        # remembered as the default. "*" loads every service type's plan.
+        wanted = str(data['serviceType']).strip()[:200] if data.get('serviceType') is not None else str(settings.get('pcoServiceType') or '')
+        if data.get('serviceType') is not None and wanted != settings.get('pcoServiceType'):
+            app_config.update_config({'settings': {'pcoServiceType': wanted}})
         try:
             client = pco.Client(*credentials)
-            service_type = pco.find_service_type(client, settings.get('pcoServiceType', ''))
-            plan = pco.find_plan(client, service_type['id'], date)
-            items = pco.plan_items(client, service_type['id'], plan['id'])
+            if wanted == pco.ALL_SERVICE_TYPES:
+                pairs = pco.find_plans_all_types(client, pco.service_types(client), date)
+            else:
+                service_type = pco.find_service_type(client, wanted)
+                pairs = [(service_type, pco.find_plan(client, service_type['id'], date))]
+            plans_items = pco.plan_items_for(client, pairs)
         except pco.PCOError as exc:
             self._send_json({'error': str(exc)}, 400)
             return
 
         pco_seconds = time.monotonic() - pco_started
         match_started = time.monotonic()
-        found = pco.leaders_from_plan(items, settings.get('pcoLeaderColumn') or 'Leader',
-                                      pco.parse_groups(settings.get('groups', '')))
+        found = pco.leaders_from_plans(plans_items, settings.get('pcoLeaderColumn') or 'Leader',
+                                       pco.parse_groups(settings.get('groups', '')))
         rows = leader_rows(found['leaders'], entries, config.get('leaderChoices', {}))
         timings = [
             f'Library: {library_seconds:.1f} s ({index["files"]} files, '
@@ -946,7 +970,8 @@ class UiHTTPRequestHandler(BaseHTTPRequestHandler):
         logger.info('Plan loaded. %s', '; '.join(timings))
         self._send_json({
             'timings': timings,
-            'plan': pco.plan_summary(plan, service_type),
+            'plan': combined_plan_summary(pairs),
+            'plans': [pco.plan_summary(plan, service_type) for service_type, plan in pairs],
             'leaders': rows,
             'groups': found['groups'],
             'library': {'count': len(entries), 'folder': settings.get('libraryDir', '')},

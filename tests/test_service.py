@@ -1,5 +1,6 @@
 """Planning Center leaders, library matching, and the Service endpoints (no network, no real PSDs)."""
 
+import datetime as dt
 import io
 import json
 import os
@@ -310,3 +311,74 @@ def test_default_template_prefers_a_typical_line_gap(monkeypatch):
     assert str(l3_library.default_template(entries, "font.otf")) == "/l/B.psd"
     gaps["/l/B.psd"] = 30
     assert str(l3_library.default_template(entries, "font.otf")) == "/l/A.psd"  # none typical: first usable
+
+
+# ------------------------------------------------------- several service types
+
+def plan(plan_id, sort_date):
+    return {"id": plan_id, "attributes": {"sort_date": sort_date, "title": f"Plan {plan_id}"}}
+
+
+TYPES = [{"id": "1", "name": "Sunday 9:00"}, {"id": "2", "name": "Sunday 11:00"}, {"id": "3", "name": "Wednesday"}]
+
+
+def test_leaders_from_several_plans_are_listed_once_in_order():
+    early = {"data": [item(1, "Welcome", "a"), item(2, "Reading", "b")],
+             "included": [note("a", "Leader", "Jo Nakamura"), note("b", "Leader", "Lee Harmon")]}
+    late = {"data": [item(1, "Welcome", "c"), item(2, "Anthem", "d")],
+            "included": [note("c", "Leader", "Robin Hale"), note("d", "Leader", "Jo Nakamura")]}
+    found = pco.leaders_from_plans([early, late])
+    assert [row["leader"] for row in found["leaders"]] == ["Jo Nakamura", "Lee Harmon", "Robin Hale"]
+    assert found["leaders"][0]["items"] == ["Welcome", "Anthem"]
+
+
+def test_all_types_on_a_date_collects_each_types_plans_in_time_order(monkeypatch):
+    on_date = {"1": [plan("p9", "2026-12-06T09:00:00Z")], "2": [plan("p11", "2026-12-06T11:00:00Z")], "3": []}
+    monkeypatch.setattr(pco, "plans_on", lambda client, type_id, date: on_date[type_id])
+    pairs = pco.find_plans_all_types(None, list(reversed(TYPES)), dt.date(2026, 12, 6))
+    assert [(t["name"], p["id"]) for t, p in pairs] == [("Sunday 9:00", "p9"), ("Sunday 11:00", "p11")]
+
+
+def test_all_types_without_a_date_uses_the_next_date_with_any_plan(monkeypatch):
+    upcoming = {"1": plan("p9", "2026-12-13T09:00:00Z"), "2": plan("p11", "2026-12-13T11:00:00Z"),
+                "3": plan("wed", "2026-12-09T19:00:00Z")}
+    monkeypatch.setattr(pco, "next_plan", lambda client, type_id: upcoming[type_id])
+    pairs = pco.find_plans_all_types(None, TYPES, None)
+    assert [p["id"] for _, p in pairs] == ["wed"]
+
+
+def test_all_types_with_no_plan_says_so(monkeypatch):
+    monkeypatch.setattr(pco, "plans_on", lambda client, type_id, date: [])
+    with pytest.raises(pco.PCOError, match="any service type"):
+        pco.find_plans_all_types(None, TYPES, dt.date(2026, 12, 6))
+
+
+def test_service_can_load_every_service_type_at_once(service_setup, monkeypatch):
+    port, _ = service_setup
+    monkeypatch.setattr(pco, "service_types", lambda client: TYPES)
+    monkeypatch.setattr(pco, "plans_on", lambda client, type_id, date: {
+        "1": [plan("p9", "2026-12-06T09:00:00Z")], "2": [plan("p11", "2026-12-06T11:00:00Z")], "3": []}[type_id])
+    plan_items = {
+        "p9": {"data": [item(1, "Welcome", "a")], "included": [note("a", "Leader", "Jo Nakamura")]},
+        "p11": {"data": [item(1, "Welcome", "b"), item(2, "Message", "c")],
+                "included": [note("b", "Leader", "Jo Nakamura"), note("c", "Leader", "Lee Harmon")]},
+    }
+    monkeypatch.setattr(pco, "plan_items", lambda client, type_id, plan_id: plan_items[plan_id])
+
+    status, data = request(port, "/api/service", {"date": "2026-12-06", "serviceType": "*"})
+    assert status == 200, data
+    assert [row["leader"] for row in data["leaders"]] == ["Jo Nakamura", "Lee Harmon"]
+    assert [p["serviceType"] for p in data["plans"]] == ["Sunday 9:00", "Sunday 11:00"]
+    assert data["plan"]["serviceType"] == "Sunday 9:00 + Sunday 11:00"
+    assert app_config.load_config()["settings"]["pcoServiceType"] == "*"  # remembered for next time
+
+
+def test_service_uses_the_service_type_the_page_picked(service_setup, monkeypatch):
+    port, _ = service_setup
+    asked = []
+    monkeypatch.setattr(pco, "find_service_type", lambda client, wanted: asked.append(wanted) or {"id": "2", "name": wanted})
+    status, data = request(port, "/api/service", {"serviceType": "Sunday 11:00"})
+    assert status == 200, data
+    assert asked == ["Sunday 11:00"]
+    assert data["plan"]["serviceType"] == "Sunday 11:00"
+    assert app_config.load_config()["settings"]["pcoServiceType"] == "Sunday 11:00"

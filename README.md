@@ -179,14 +179,17 @@ Set it up once in **Settings**:
 4. **Planning Center:** an application ID and secret from a Personal Access
    Token (api.planningcenteronline.com → Personal Access Tokens). **Save and
    test** checks them before storing them in a file only your user account
-   can read; they are never shown again or written to the main settings. Then
-   pick the service type.
+   can read; they are never shown again or written to the main settings.
 5. **Leader column** and **Groups to leave out** (Choir, Praise Team, …) can
    be changed if your plans use other names.
 
-Then pick a date (or leave it empty for the next plan) and click **Load
-plan**. Each leader is listed once, in service order, with the items they
-lead:
+Then pick the service type and a date (or leave the date empty for the next
+plan) and click **Load plan**. The service type list next to **Load plan** has
+every service type in your Planning Center account, and the app remembers the
+one you used last. **All service types** loads every plan on that date (or, with
+no date, on the next date any service type has a plan), for example both a
+9:00 and an 11:00 service, and merges their leaders. Each leader is listed
+once, in service order, with the items they lead:
 
 | Status | Meaning |
 | --- | --- |
@@ -196,13 +199,19 @@ lead:
 | Missing | Nothing in the library: **Create** one |
 | Skipped | You chose to leave this leader out (also remembered) |
 
-**Change** searches the library. **Create** suggests text in the library's
+**Change** searches the library. **Create** on a leader's row suggests text in the library's
 style ("Lindqvist family" → "The LINDQVIST FAMILY") with a live preview; it is
 drawn from the template with the bar and green line sized to the name, at
 1920×1080, and saved as a PNG in the library's `generated` folder. **Split**
 turns a cell like "Robin Hale, Theo & Mara and kids" into one row per
 person. **Add to Graphics** puts the ticked lower thirds into the Graphics list
 in service order, ready to upload to consecutive still slots.
+
+**Create** at the top of the Service panel is always there, with or without a
+plan or Planning Center: type the name (and an optional second line), check
+the preview, then **Save to library**, or **Save and add to Graphics** to put
+it straight into the Graphics list. It needs the library folder and font set
+in Settings, like any new lower third.
 
 ### Program controls
 

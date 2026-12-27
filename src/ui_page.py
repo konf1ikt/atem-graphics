@@ -191,7 +191,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
     /* ---------- Service (Planning Center) ---------- */
     .svc-head-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .svc-head-controls .field { height: 32px; width: 150px; padding: 0 8px; }
+    .svc-head-controls select.field { width: auto; max-width: 220px; }
+    .svc-new { display: grid; gap: 10px; padding: 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+    .svc-new[hidden] { display: none; }
+    .svc-new-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
     .svc-plan { font-size: 12px; color: var(--muted); }
+    /* Phones: title and plan on one line, the controls on their own lines below. */
+    @media (max-width: 560px) {
+      #serviceCard .card-head { flex-wrap: wrap; }
+      #serviceCard .card-head .spacer { display: none; }
+      #serviceCard .svc-plan { flex: 1; min-width: 0; }
+      #serviceCard .svc-head-controls { width: 100%; }
+      #serviceCard .svc-head-controls .field { flex: 1 1 140px; width: auto; max-width: none; }
+    }
     .svc-note { color: var(--muted); font-size: 13px; padding: 4px 0; }
     .svc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
     .svc-row { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
@@ -489,11 +501,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <span class="svc-plan" id="servicePlan"></span>
         <span class="spacer"></span>
         <div class="svc-head-controls">
+          <select class="field" id="serviceType" title="Planning Center service type" aria-label="Service type" hidden></select>
           <input type="date" class="field" id="serviceDate" title="Service date (empty: the next plan)" aria-label="Service date" />
           <button type="button" class="btn sm primary" id="serviceLoad"><svg class="icon sm"><use href="#i-refresh"/></svg>Load plan</button>
+          <button type="button" class="btn sm" id="serviceCreate" title="Make a new lower third for the library" aria-expanded="false"><svg class="icon sm"><use href="#i-plus"/></svg>Create</button>
         </div>
       </div>
       <div class="card-body">
+        <div class="svc-new" id="newL3" hidden>
+          <div class="svc-create">
+            <input class="field" id="newL3Line1" placeholder="Name, for example PASTOR DANA REYES" aria-label="Name line" spellcheck="false" />
+            <input class="field" id="newL3Line2" placeholder="Second line (optional)" aria-label="Second line" />
+          </div>
+          <div class="svc-preview" id="newL3Preview"></div>
+          <div class="svc-new-actions">
+            <button type="button" class="btn sm ghost" id="newL3Cancel">Cancel</button>
+            <button type="button" class="btn sm" id="newL3Save"><svg class="icon sm"><use href="#i-check"/></svg>Save to library</button>
+            <button type="button" class="btn sm primary" id="newL3SaveAdd">Save and add to Graphics</button>
+          </div>
+        </div>
         <div id="serviceBody"><div class="svc-note">Load a plan from Planning Center to see who leads this week and which lower thirds are ready.</div></div>
         <div class="svc-foot" id="serviceFoot" hidden>
           <span class="grow" id="serviceSummary"></span>
@@ -670,8 +696,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <p class="fine" style="margin:8px 0 0">From a Personal Access Token at api.planningcenteronline.com. Stored only on this computer, readable by your user account alone.</p>
       </div>
       <div id="pcoConnected" hidden>
-        <label class="label" for="pcoServiceType">Service type</label>
-        <select class="field" id="pcoServiceType"></select>
+        <p class="fine" style="margin:0">Choose the service type next to <b>Load plan</b>.</p>
         <button type="button" class="btn ghost sm" id="pcoForget" style="margin-top:8px">Forget the ID and secret</button>
       </div>
       <label class="label" for="pcoLeaderColumn" style="margin-top:10px">Leader column</label>
@@ -1735,11 +1760,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
       $('serviceLoad').disabled = true;
       $('serviceBody').innerHTML = '<div class="svc-note">Loading the plan from Planning Center…</div>';
       try {
-        const data = await api('/api/service', { date: $('serviceDate').value });
+        const request = { date: $('serviceDate').value };
+        if (!$('serviceType').hidden) request.serviceType = $('serviceType').value;
+        const data = await api('/api/service', request);
         svc.plan = data.plan; svc.rows = data.leaders; svc.groups = data.groups; svc.open = {};
         svc.include = Object.fromEntries(data.leaders.map(r => [r.key, !!r.file]));
         const p = data.plan;
-        $('servicePlan').textContent = [p.dates || p.date, p.title || p.series].filter(Boolean).join(' · ');
+        const several = (data.plans || []).length > 1;
+        $('servicePlan').textContent = [p.dates || p.date, several ? p.serviceType : p.title || p.series].filter(Boolean).join(' · ');
         addLog('info', `Loaded ${p.serviceType} plan for ${p.dates || p.date}: ${data.leaders.length} leaders.`, data.timings);
       } catch (err) {
         svc.rows = [];
@@ -1988,6 +2016,75 @@ HTML_PAGE = r"""<!DOCTYPE html>
       toast(added ? `Added ${added} lower third${added === 1 ? '' : 's'} to Graphics, in service order.` : 'They are already in Graphics.', added ? 'ok' : 'info');
     });
 
+    // ------------------------------------------------- service types
+    // Every service type in the account, plus all of them at once; the
+    // choice is remembered (the server saves it when a plan loads).
+    const ALL_SERVICE_TYPES = '*';
+    function showServiceTypes(types) {
+      const current = state.settings.pcoServiceType || '';
+      const options = types.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`);
+      if (types.length > 1) options.push(`<option value="${ALL_SERVICE_TYPES}">All service types</option>`);
+      $('serviceType').innerHTML = options.join('');
+      const known = current === ALL_SERVICE_TYPES ? types.length > 1 : types.some(t => t.name === current);
+      $('serviceType').value = known ? current : (types[0]?.name || '');
+      $('serviceType').hidden = !types.length;
+      if (!known && types.length) saveSettings({ pcoServiceType: $('serviceType').value });
+    }
+    $('serviceType').addEventListener('change', () => saveSettings({ pcoServiceType: $('serviceType').value }));
+
+    // ------------------------------------------------- new lower third
+    // Always available, with or without a plan: type the text, check the
+    // preview, save it to the library (and add it to Graphics if wanted).
+    let newPreviewTimer = null;
+    function newL3Lines() { return [$('newL3Line1').value, $('newL3Line2').value]; }
+    function toggleNewL3(open) {
+      $('newL3').hidden = !open;
+      $('serviceCreate').setAttribute('aria-expanded', String(open));
+      if (open) { $('newL3Line1').focus(); previewNewL3(); }
+    }
+    function previewNewL3() {
+      clearTimeout(newPreviewTimer);
+      newPreviewTimer = setTimeout(async () => {
+        if (!newL3Lines().some(line => line.trim())) { $('newL3Preview').innerHTML = ''; return; }
+        try {
+          const data = await api('/api/l3/preview', { lines: newL3Lines() });
+          $('newL3Preview').innerHTML = `<img src="${data.dataUrl}" alt="Preview" />`;
+        } catch (err) {
+          $('newL3Preview').innerHTML = `<div class="svc-note" style="color:var(--err);padding:8px">${esc(err.message)}</div>`;
+        }
+      }, 350);
+    }
+    async function saveNewL3(addToGraphics) {
+      if (!newL3Lines()[0].trim()) { toast('Type the name line first.', 'error'); $('newL3Line1').focus(); return; }
+      for (const id of ['newL3Save', 'newL3SaveAdd']) $(id).disabled = true;
+      try {
+        const data = await api('/api/l3/create', { lines: newL3Lines() });
+        const entry = data.entry;
+        addLog('ok', `Created lower third ${entry.file}.`);
+        if (addToGraphics) {
+          addToQueue([{ path: entry.path, name: entry.file.split('/').pop(), folder: (entry.lines && entry.lines[0]) || entry.text || '' }]);
+          toast(`Saved ${entry.file} and added it to Graphics.`, 'ok');
+        } else {
+          toast(`Saved ${entry.file} to the library.`, 'ok');
+        }
+        $('newL3Line1').value = ''; $('newL3Line2').value = ''; $('newL3Preview').innerHTML = '';
+        toggleNewL3(false);
+        if (svc.rows && svc.rows.length) await refreshRows(svc.rows);  // a leader may match it now
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        for (const id of ['newL3Save', 'newL3SaveAdd']) $(id).disabled = false;
+      }
+    }
+    $('serviceCreate').addEventListener('click', () => toggleNewL3($('newL3').hidden));
+    $('newL3Cancel').addEventListener('click', () => toggleNewL3(false));
+    $('newL3Save').addEventListener('click', () => saveNewL3(false));
+    $('newL3SaveAdd').addEventListener('click', () => saveNewL3(true));
+    for (const id of ['newL3Line1', 'newL3Line2']) {
+      $(id).addEventListener('input', previewNewL3);
+      $(id).addEventListener('keydown', event => { if (event.key === 'Enter') saveNewL3(false); });
+    }
+
     // ------------------------------------------------- settings: library, PCO
     async function refreshPcoStatus(withTypes = false) {
       try {
@@ -2000,11 +2097,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       $('pcoStatus').className = `badge ${data.configured ? (data.error ? 'warn' : 'done') : 'muted'}`;
       $('pcoCredentials').hidden = !!data.configured;
       $('pcoConnected').hidden = !data.configured;
-      if (data.serviceTypes) {
-        const current = state.settings.pcoServiceType || '';
-        $('pcoServiceType').innerHTML = data.serviceTypes.map(t => `<option value="${esc(t.name)}" ${t.name === current ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
-        if (!data.serviceTypes.some(t => t.name === current) && data.serviceTypes.length) saveSettings({ pcoServiceType: data.serviceTypes[0].name });
-      }
+      if (data.serviceTypes) showServiceTypes(data.serviceTypes);
+      if (!data.configured) $('serviceType').hidden = true;
       if (data.error) toast(data.error, 'error');
     }
     $('pcoSave').addEventListener('click', async () => {
@@ -2018,7 +2112,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
       finally { $('pcoSave').disabled = false; }
     });
     $('pcoForget').addEventListener('click', async () => { showPco(await api('/api/pco/credentials', { clear: true })); });
-    $('pcoServiceType').addEventListener('change', () => saveSettings({ pcoServiceType: $('pcoServiceType').value }));
     for (const [id, key] of [['libraryDir', 'libraryDir'], ['fontPath', 'fontPath'], ['templatePath', 'templatePath'], ['pcoLeaderColumn', 'pcoLeaderColumn'], ['pcoGroups', 'groups']]) {
       $(id).addEventListener('change', () => saveSettings({ [key]: $(id).value.trim() }));
     }
@@ -2031,8 +2124,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
         } catch (err) { toast(err.message, 'error'); }
       });
     }
-    let pcoChecked = false;
-    $('settingsButton').addEventListener('click', () => { if (!pcoChecked) { pcoChecked = true; refreshPcoStatus(true); } });
 
     // ------------------------------------------------- choosing paths
     // Settings paths are on the computer running the app. There, a native
@@ -2190,7 +2281,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       $('stillSlot').value = s.stillSlot || 1;
       $('fadeSeconds').value = ((s.fadeMs || 1000) / 1000).toFixed((s.fadeMs || 1000) % 100 ? 2 : 1);
       for (const [id, key] of [['libraryDir', 'libraryDir'], ['fontPath', 'fontPath'], ['templatePath', 'templatePath'], ['pcoLeaderColumn', 'pcoLeaderColumn'], ['pcoGroups', 'groups']]) $(id).value = s[key] || '';
-      refreshPcoStatus(false);
+      refreshPcoStatus(true);
       if (!REMOTE) remoteAction({ action: 'status' });
       renderTransition();
       renderSegments();
