@@ -513,7 +513,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="busy-bar" id="busyBar"></div>
 
   <header class="topbar">
-    <div class="brand"><img src="/favicon.png" alt="" /><span>ATEM Graphics</span><small>__UI_BUILD__</small><span class="remote-tag" id="remoteTag" title="Controlling the app over the network" hidden>Remote</span></div>
+    <div class="brand"><img src="/favicon.png" alt="" /><span>ATEM Graphics</span><small title="Build: date and commit. A + means changes that were not committed.">__UI_BUILD__</small><span class="remote-tag" id="remoteTag" title="Controlling the app over the network" hidden>Remote</span></div>
     <button type="button" class="switcher-chip" id="switcherChip" aria-haspopup="dialog" aria-expanded="false">
       <span class="dot" id="chipDot"></span>
       <span class="chip-text"><strong id="chipName">Choose a switcher</strong><span id="chipSub">Scan or add one</span></span>

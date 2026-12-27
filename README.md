@@ -484,6 +484,7 @@ src/remote_access.py     remote control: password, logins and the network listen
 src/pco.py               Planning Center plans and their leaders
 src/l3_library.py        lower-third library index, matching and new graphics
 src/lower_third.py       draws a lower third from a template PSD
+src/build_info.py        the build date and commit shown next to the app's name
 src/still_previews.py    small previews of the stills in the switcher's media pool
 src/atem_graphics.py     PSD conversion and switcher control
 src/windows_app.py       entry point for the frozen Windows app

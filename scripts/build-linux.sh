@@ -17,6 +17,9 @@ OUT="dist/release"
 
 rm -rf build/atem-graphics dist/atem-graphics "$OUT/$NAME" "$OUT/$NAME.tar.gz"
 
+# The build date and commit the app shows next to its name.
+"$PYTHON" src/build_info.py
+
 "$PYTHON" -m PyInstaller --noconfirm --clean --name atem-graphics \
   --paths src \
   --add-data "assets/icon:assets/icon" \

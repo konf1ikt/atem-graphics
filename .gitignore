@@ -20,5 +20,8 @@ dist/
 # Linux
 *~
 
+# Written by the build scripts (src/build_info.py)
+src/_build_stamp.py
+
 # Generated images
 assets/png/

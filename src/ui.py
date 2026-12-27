@@ -29,6 +29,7 @@ from pyatem.protocol import AtemProtocol
 import app_config
 import atem_discovery
 import atem_monitor
+from build_info import build_label
 import l3_library
 import still_previews
 import pco
@@ -53,7 +54,7 @@ from atem_graphics import (
 from ui_page import HTML_PAGE, LOGIN_PAGE
 
 logger = logging.getLogger(__name__)
-UI_BUILD = "2026-12-05.1"
+UI_BUILD = build_label()
 RUN_REQUEST_LOCK = threading.Lock()
 RUN_REQUEST_COOLDOWN_SECONDS = 1.5
 BATCH_UPLOAD_PAUSE_SECONDS = 2

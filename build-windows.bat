@@ -51,6 +51,8 @@ if not exist "%PYATEM_WHEEL%" (
 .venv-windows\Scripts\python.exe -m pip install --no-deps "%PYATEM_WHEEL%"
 if errorlevel 1 exit /b 1
 
+.venv-windows\Scripts\python.exe src\build_info.py
+if errorlevel 1 exit /b 1
 .venv-windows\Scripts\python.exe -m PyInstaller --noconfirm --clean --windowed --name ATEMGraphics --icon assets\icon\atem-graphics.ico --add-data "assets\icon;assets\icon" --paths src --collect-all webview --collect-all pythonnet --collect-all clr_loader src\windows_app.py
 if errorlevel 1 exit /b 1
 
